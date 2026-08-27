@@ -86,11 +86,11 @@ Enterprise Commerce API/
 
 ## 4. How to Run Locally
 
-Prerequisites: [.NET 10 SDK](https://dotnet.microsoft.com/download), Docker (for Postgres — or point at your own local Postgres instance).
+Prerequisites: [.NET 10 SDK](https://dotnet.microsoft.com/download), Docker (for Postgres/Redis — or point at your own local instances).
 
 ```bash
-# 1. Start Postgres (only Postgres exists in docker-compose.yml so far — Redis/API join in later phases)
-docker compose up -d postgres
+# 1. Start Postgres and Redis (the API container itself joins docker-compose.yml in Phase 14)
+docker compose up -d
 
 # 2. Apply migrations (creates the database schema)
 dotnet tool install --global dotnet-ef   # first time only
@@ -119,8 +119,9 @@ Copy `.env.example` to `.env` before running Docker Compose — `.env` is gitign
 |---|---|---|
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `docker-compose.yml` | Postgres container credentials (dev-only defaults, never used in production) |
 | `POSTGRES_PORT` | `docker-compose.yml` | Host-side port for Postgres, in case 5432 is already taken locally |
+| `REDIS_PORT` | `docker-compose.yml` | Host-side port for Redis, in case 6379 is already taken locally |
 
-Running the API outside Docker instead reads its connection string from `src/EnterpriseCommerce.API/appsettings.Development.json` (`ConnectionStrings:DefaultConnection`) — also a dev-only placeholder, not a real secret. In any non-Development environment the connection string is **not** in `appsettings.json`; it must be supplied via the `ConnectionStrings__DefaultConnection` environment variable, and the app fails fast at startup if it's missing (see `DependencyInjection.AddInfrastructure`). More variables (JWT signing key, Redis) are added here as later phases introduce them.
+Running the API outside Docker instead reads its connection strings from `src/EnterpriseCommerce.API/appsettings.Development.json` (`ConnectionStrings:DefaultConnection` and `ConnectionStrings:Redis`) — also dev-only placeholders, not real secrets. In any non-Development environment neither is in `appsettings.json`; both must be supplied via `ConnectionStrings__DefaultConnection`/`ConnectionStrings__Redis` environment variables, and the app fails fast at startup if `DefaultConnection` (Postgres) is missing — `Redis` is required to be *configured*, but the app tolerates Redis being *unreachable* at runtime (see [§12](#12-design-decisions)). More variables (JWT signing key already added in Phase 4) land here as later phases introduce them.
 
 ## 7. Database Migrations
 
@@ -196,6 +197,9 @@ Unit tests live in `tests/EnterpriseCommerce.Tests/Unit`, integration tests in `
 - **A real EF Core lesson learned building this phase, worth remembering for Cart/Orders:** entities here client-generate their `Guid Id` in a property initializer (`= Guid.NewGuid()`), so the ID already has a non-default value the moment `new Product()` runs. That's fine when the whole graph is new (`_db.Products.Add(product)` marks the entire reachable graph `Added`). But adding a *new* child only to an *already-tracked* parent's navigation collection (e.g. `product.Images.Add(newImage)` on a `Product` that came from a prior query) does **not** reliably mark it `Added` — EF Core's change-tracking heuristic sees a non-default key on an entity it hasn't seen before and assumes it's an *existing* row, marking it `Modified` instead, which then fails with `DbUpdateConcurrencyException` because no such row exists. The fix is to add new children to the `DbSet<T>` directly (`_db.ProductImages.Add(newImage)`), which tracks them unambiguously. `ProductService.UpdateAsync` and its test (`ProductServiceTests.UpdateAsync_ReplacesImageSet`) are the reference for this pattern — Cart's "add item to an existing cart" and Order's "add item to an existing order" will hit the exact same shape of problem.
 - **Product delete is a soft delete** (`ProductStatus.Discontinued`), matching the `Restrict`-by-default FK policy from Phase 3 — see that section below. Discontinued products are excluded from `GET /products` but still retrievable by direct id (so Admin/Manager tooling can still manage them).
 - **SKU is immutable after creation** — `UpdateProductRequest` has no `Sku` field. Barcodes/external references may already depend on it; create a new product to change it.
+- **Redis caching invalidates via a version counter, not pattern-scanning keys.** `GET /products` has many possible cache keys (one per page/search/filter/sort combination). Rather than tracking or `SCAN`-ning for every variant on invalidation — `SCAN`/`KEYS` are explicitly discouraged for production Redis because they block the server — every list-cache key embeds a version number (`products:list:v{N}:...`); a mutation just increments the version counter (`INCR`, atomic), which orphans every existing list-cache entry at once. Orphaned entries aren't explicitly deleted — they just age out via their TTL. `product:{id}` and `categories:all` don't have this problem (one key each) and are invalidated directly.
+- **Caching is best-effort, never a hard dependency.** `RedisCacheService` catches `RedisException` on every operation and treats it as a cache miss (logging a warning) rather than letting it propagate; `IConnectionMultiplexer` is configured with `AbortOnConnectFail = false` so the API starts successfully even if Redis isn't reachable yet. Verified by stopping the Redis container entirely and confirming `GET /products`/`GET /categories` still return 200 with correct data, just uncached. **Honest caveat:** connection/sync timeouts are tuned low (500ms/300ms) so a *fully down* Redis fails fast rather than blocking on the client library's 5-second default, but a request can still make 2–3 sequential cache calls (version check, get, set), so a full outage adds a few seconds of latency rather than being instant — verified at ~3.5s degraded vs. ~8.5s with default timeouts. A production system would likely add a circuit breaker (e.g. Polly) to skip cache attempts entirely for a cooldown window after repeated failures; that's more resilience engineering than this project's current scope calls for.
+- **A category rename has a bounded staleness window on already-cached individual products.** Renaming a category invalidates `categories:all` and bumps the product-*list* cache version (both show the new name immediately), but an individually-cached `product:{id}` entry (which also embeds `categoryName`) isn't hunted down and purged — it simply expires within its 5-minute TTL. Chasing perfect consistency here would mean tracking every product id per category just to invalidate on a rare operation; the bounded staleness is a deliberate, documented trade-off, not an oversight.
 - **Enums serialize as strings, globally** (`JsonStringEnumConverter` registered once in `Program.cs`), not per-DTO. `ProductDto.Status` is a typed `ProductStatus`, and Swagger's generated schema automatically shows it as a string enum with no extra configuration — this benefits every future phase with an enum (`OrderStatus`, `PaymentStatus`, `StockMovementType`) for free.
 - **Modular monolith, not microservices.** Module boundaries are enforced at the Application-service level so it can be split later if needed, but a single deployable is far easier to build, test, and reason about at this stage. See [Engineering Rules](#13-engineering-rules--non-goals).
 - **Controller-based API, not minimal APIs.** With this many endpoints/modules, controllers plus filters/attributes give clearer organization than a large `Program.cs` full of `MapGet`/`MapPost` calls.
@@ -362,3 +366,31 @@ Then, against `/swagger` or curl (as the seeded admin/customer from Phase 4):
 - Check `/swagger/v1/swagger.json`: `ProductStatus` shows as a string enum (`Draft`/`Active`/`Discontinued`), not an integer.
 
 I ran all of this against a real containerized Postgres — see the transcript for the exact curl commands and responses, including the full diagnosis of the EF Core tracking bug caught along the way.
+
+### Phase 6 — Redis Caching ✅
+
+**What was built:**
+- `ICacheService` (`Application/Interfaces`) — a provider-agnostic cache abstraction (get/set/remove plus an atomic version counter), implemented by `RedisCacheService` in Infrastructure.
+- `CacheKeys` (`Application/Caching`) — centralizes cache key construction so read and invalidation paths can never drift apart.
+- `ProductService`/`CategoryService` now cache-aside `GetPagedAsync`, `GetByIdAsync` (products only), and `GetAllAsync` (categories), with explicit invalidation wired into every `Create`/`Update`/`Delete` — including cross-invalidation (a product mutation also invalidates the category list's `ProductCount`; a category mutation also invalidates the product list, since `ProductDto.CategoryName` embeds it).
+- `redis` joins `docker-compose.yml` alongside `postgres`.
+- `FakeCacheService` (in-memory, Tests project) plus 10 new tests (`ProductServiceCachingTests`, `CategoryServiceCachingTests`) proving cache population, cache hits serving stale-vs-DB data, and invalidation on mutation — all without a real Redis instance. 56 tests total, all passing.
+
+**Why:** See [Design Decisions](#12-design-decisions) for the version-counter invalidation strategy (avoids `SCAN`, which production Redis discourages), the best-effort/never-a-hard-dependency posture (with the honest numbers on degraded latency during a full outage), and the deliberate bounded-staleness trade-off on individually-cached products after a category rename.
+
+**A process note worth recording:** partway through this phase, Smart App Control (see Phase 3's note on this) escalated from blocking only the API's apphost `.exe` to blocking `Infrastructure.dll` itself from loading — in *any* host, including `dotnet test`'s test runner — specifically once it started referencing `StackExchange.Redis`. This is a stricter, OS-level code-integrity block with no per-file exemption available (Microsoft's Smart App Control can only be turned off entirely, and only via a full OS reinstall). It resolved on its own after a period of time, most likely once Smart App Control's cloud reputation check for the new dependency completed — full test/build verification was confirmed working again before this phase was finished. Flagging it here because it could recur on this machine as later phases add more third-party packages.
+
+**What to test:**
+```bash
+dotnet build EnterpriseCommerce.slnx && dotnet test EnterpriseCommerce.slnx   # 0 errors, 56 passed
+
+docker compose up -d   # now starts Postgres AND Redis
+dotnet run --project src/EnterpriseCommerce.API
+```
+Then, against `/swagger` or curl:
+- `GET /api/v1/products/{id}` twice, checking Redis directly (`docker exec <redis-container> redis-cli KEYS '*'`) — a `product:{id}` key appears with a ~5-minute TTL (`redis-cli TTL product:<id>`).
+- Mutate that product via `PUT`, then `GET` it again immediately — the response reflects the update instantly (proves invalidation, not just a lucky TTL expiry).
+- `GET /api/v1/products` twice with the same query string — second call is a cache hit (create a product directly in the DB and confirm the cached response doesn't include it until a mutation runs through the API and bumps the version).
+- Stop the Redis container (`docker stop <redis-container>`) and confirm `GET /products`/`GET /categories` still return 200 with correct data — just uncached, and slower during the outage rather than erroring.
+
+I ran every one of these against real Postgres + Redis containers, including deliberately stopping Redis mid-session to confirm graceful degradation, before writing this up.

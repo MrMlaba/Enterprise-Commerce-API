@@ -10,13 +10,14 @@ namespace EnterpriseCommerce.Tests.Unit.Application;
 public class ProductServiceTests : IDisposable
 {
     private readonly AppDbContext _db = TestDbContextFactory.Create();
+    private readonly FakeCacheService _cache = new();
     private readonly ProductService _sut;
     private readonly Category _electronics = new() { Name = "Electronics", Slug = "electronics" };
     private readonly Category _books = new() { Name = "Books", Slug = "books" };
 
     public ProductServiceTests()
     {
-        _sut = new ProductService(_db);
+        _sut = new ProductService(_db, _cache);
         _db.Categories.AddRange(_electronics, _books);
         _db.SaveChanges();
     }

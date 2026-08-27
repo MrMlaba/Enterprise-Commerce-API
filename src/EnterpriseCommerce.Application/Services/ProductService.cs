@@ -1,3 +1,4 @@
+using EnterpriseCommerce.Application.Caching;
 using EnterpriseCommerce.Application.DTOs.Common;
 using EnterpriseCommerce.Application.DTOs.Products;
 using EnterpriseCommerce.Application.Interfaces;
@@ -11,15 +12,26 @@ namespace EnterpriseCommerce.Application.Services;
 
 public class ProductService : IProductService
 {
-    private readonly IApplicationDbContext _db;
+    private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(5);
 
-    public ProductService(IApplicationDbContext db)
+    private readonly IApplicationDbContext _db;
+    private readonly ICacheService _cache;
+
+    public ProductService(IApplicationDbContext db, ICacheService cache)
     {
         _db = db;
+        _cache = cache;
     }
 
     public async Task<PagedResult<ProductDto>> GetPagedAsync(ProductQueryParameters query, CancellationToken cancellationToken = default)
     {
+        var version = await _cache.GetVersionAsync(CacheKeys.ProductsListVersion, cancellationToken);
+        var cacheKey = CacheKeys.ProductsList(version, query);
+
+        var cached = await _cache.GetAsync<PagedResult<ProductDto>>(cacheKey, cancellationToken);
+        if (cached is not null)
+            return cached;
+
         var products = _db.Products.Where(p => p.Status != ProductStatus.Discontinued);
 
         // .ToLower()/.Contains() (rather than the Npgsql-specific EF.Functions.ILike) keeps this
@@ -46,17 +58,26 @@ public class ProductService : IProductService
 
         var projected = products.Select(ProductMappings.ToDto);
 
-        return await PagedResult<ProductDto>.CreateAsync(projected, query.Page, query.PageSize, cancellationToken);
+        var result = await PagedResult<ProductDto>.CreateAsync(projected, query.Page, query.PageSize, cancellationToken);
+        await _cache.SetAsync(cacheKey, result, CacheDuration, cancellationToken);
+        return result;
     }
 
     public async Task<ProductDto> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
+        var cacheKey = CacheKeys.Product(id);
+        var cached = await _cache.GetAsync<ProductDto>(cacheKey, cancellationToken);
+        if (cached is not null)
+            return cached;
+
         var product = await _db.Products
             .Where(p => p.Id == id)
             .Select(ProductMappings.ToDto)
-            .FirstOrDefaultAsync(cancellationToken);
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new NotFoundException(nameof(Product), id);
 
-        return product ?? throw new NotFoundException(nameof(Product), id);
+        await _cache.SetAsync(cacheKey, product, CacheDuration, cancellationToken);
+        return product;
     }
 
     public async Task<ProductDto> CreateAsync(CreateProductRequest request, CancellationToken cancellationToken = default)
@@ -83,6 +104,8 @@ public class ProductService : IProductService
         _db.Products.Add(product);
         await _db.SaveChangesAsync(cancellationToken);
 
+        // A new product changes every category's active product count.
+        await InvalidateListAndCategoryCachesAsync(cancellationToken);
         return await GetByIdAsync(product.Id, cancellationToken);
     }
 
@@ -120,6 +143,10 @@ public class ProductService : IProductService
 
         await _db.SaveChangesAsync(cancellationToken);
 
+        // Category, price, and status may all have changed — the specific product's cache entry and
+        // every cached list page could now be stale, plus category product counts if it moved category.
+        await _cache.RemoveAsync(CacheKeys.Product(id), cancellationToken);
+        await InvalidateListAndCategoryCachesAsync(cancellationToken);
         return await GetByIdAsync(product.Id, cancellationToken);
     }
 
@@ -131,6 +158,16 @@ public class ProductService : IProductService
         product.Status = ProductStatus.Discontinued;
         product.UpdatedAt = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(cancellationToken);
+
+        await _cache.RemoveAsync(CacheKeys.Product(id), cancellationToken);
+        await InvalidateListAndCategoryCachesAsync(cancellationToken);
+    }
+
+    /// <summary>Bumps the product-list cache version (orphaning every cached page/filter combination) and drops the category list cache (its ProductCount per category may have changed).</summary>
+    private async Task InvalidateListAndCategoryCachesAsync(CancellationToken cancellationToken)
+    {
+        await _cache.BumpVersionAsync(CacheKeys.ProductsListVersion, cancellationToken);
+        await _cache.RemoveAsync(CacheKeys.CategoriesAll, cancellationToken);
     }
 
     private static ProductImage ToImageEntity(ProductImageRequest request) => new()

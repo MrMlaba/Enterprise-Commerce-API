@@ -10,11 +10,12 @@ namespace EnterpriseCommerce.Tests.Unit.Application;
 public class CategoryServiceTests : IDisposable
 {
     private readonly AppDbContext _db = TestDbContextFactory.Create();
+    private readonly FakeCacheService _cache = new();
     private readonly CategoryService _sut;
 
     public CategoryServiceTests()
     {
-        _sut = new CategoryService(_db);
+        _sut = new CategoryService(_db, _cache);
     }
 
     public void Dispose() => _db.Dispose();
