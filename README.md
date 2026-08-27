@@ -86,27 +86,55 @@ Enterprise Commerce API/
 
 ## 4. How to Run Locally
 
-> Full local (non-Docker) setup instructions land in Phase 3 once EF Core + PostgreSQL are wired up. For now, the solution builds and the API project runs with no external dependencies.
-
-Prerequisites: [.NET 10 SDK](https://dotnet.microsoft.com/download).
+Prerequisites: [.NET 10 SDK](https://dotnet.microsoft.com/download), Docker (for Postgres — or point at your own local Postgres instance).
 
 ```bash
+# 1. Start Postgres (only Postgres exists in docker-compose.yml so far — Redis/API join in later phases)
+docker compose up -d postgres
+
+# 2. Apply migrations (creates the database schema)
+dotnet tool install --global dotnet-ef   # first time only
+dotnet ef database update --project src/EnterpriseCommerce.Infrastructure --startup-project src/EnterpriseCommerce.Infrastructure
+
+# 3. Run the API
 dotnet restore
 dotnet build
 dotnet run --project src/EnterpriseCommerce.API
+# Swagger: http://localhost:<port>/swagger (port is assigned by launchSettings.json)
 ```
+
+If port 5432 is already taken by an existing local Postgres install, set `POSTGRES_PORT` in `.env` (copy `.env.example`) to a free port and update the port in `appsettings.Development.json`'s `ConnectionStrings:DefaultConnection` to match.
+
+**A Windows-specific note:** on machines with a Windows Application Control / Smart App Control policy, a freshly built native apphost `.exe` can get silently blocked ("An Application Control policy has blocked this file"), which breaks both `dotnet run` and `dotnet ef` commands that reflect into it. The API project sets `<UseAppHost>false</UseAppHost>` so `dotnet run` launches through the trusted `dotnet` muxer instead of a native `.exe`, and EF Core migration commands are run with `--startup-project` pointed at Infrastructure itself (see `AppDbContextFactory`) rather than the API project, sidestepping the same issue for tooling. Neither workaround changes runtime behavior — they only affect how the binary gets launched locally.
 
 ## 5. How to Run with Docker
 
-> Arrives in Phase 14. `docker compose up` will start the API, PostgreSQL, and Redis together.
+> The API's own `Dockerfile` and its `docker-compose.yml` service land in Phase 14, which will let you run the whole stack (API + PostgreSQL + Redis) with a single `docker compose up`. For now, `docker compose up -d postgres` starts just the database dependency; the API itself still runs via `dotnet run` (see above).
 
 ## 6. Environment Variables
 
-> `.env.example` is introduced in Phase 3 (database) and extended in Phase 4 (auth secrets), Phase 6 (Redis), etc.
+Copy `.env.example` to `.env` before running Docker Compose — `.env` is gitignored and `docker-compose.yml` reads it automatically. Currently:
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `docker-compose.yml` | Postgres container credentials (dev-only defaults, never used in production) |
+| `POSTGRES_PORT` | `docker-compose.yml` | Host-side port for Postgres, in case 5432 is already taken locally |
+
+Running the API outside Docker instead reads its connection string from `src/EnterpriseCommerce.API/appsettings.Development.json` (`ConnectionStrings:DefaultConnection`) — also a dev-only placeholder, not a real secret. In any non-Development environment the connection string is **not** in `appsettings.json`; it must be supplied via the `ConnectionStrings__DefaultConnection` environment variable, and the app fails fast at startup if it's missing (see `DependencyInjection.AddInfrastructure`). More variables (JWT signing key, Redis) are added here as later phases introduce them.
 
 ## 7. Database Migrations
 
-> Introduced in Phase 3.
+Schema changes are managed with EF Core migrations, generated from `src/EnterpriseCommerce.Infrastructure/Data/AppDbContext.cs` and the `IEntityTypeConfiguration<T>` classes in `Data/Configurations/`.
+
+```bash
+# Add a migration after changing an entity or its configuration
+dotnet ef migrations add <Name> --project src/EnterpriseCommerce.Infrastructure --startup-project src/EnterpriseCommerce.Infrastructure --output-dir Data/Migrations
+
+# Apply pending migrations
+dotnet ef database update --project src/EnterpriseCommerce.Infrastructure --startup-project src/EnterpriseCommerce.Infrastructure
+```
+
+`--startup-project` points at Infrastructure itself rather than the API — `AppDbContextFactory` (`IDesignTimeDbContextFactory<AppDbContext>`) lets the CLI build a `DbContext` without needing to load the API's compiled host, which both sidesteps the Application Control issue above and keeps `dotnet ef` independent of API-layer configuration. It reads `ConnectionStrings__DefaultConnection` from the environment, falling back to the same local-Postgres default used by `appsettings.Development.json`.
 
 ## 8. Authentication
 
@@ -140,6 +168,11 @@ Unit tests live in `tests/EnterpriseCommerce.Tests/Unit`, integration tests in `
 - **`UserId` fields are plain `Guid`, with no navigation property to a `User` entity.** ASP.NET Core Identity's `ApplicationUser` is a framework type and lives in Infrastructure (Phase 4); Domain and Application only ever need the id, which keeps Domain free of any Identity/EF Core reference.
 - **One value object for now: `Address`** (used for `Order.ShippingAddress`), implemented as an immutable C# `record` for structural equality. Money fields stay plain `decimal` rather than a `Money` value object — this project has one currency, so a wrapper type would add ceremony without solving a real problem yet.
 - **`OrderItem`/order-time fields snapshot product name, SKU, and price** at the moment the order is created, rather than pointing back to live `Product` data — required so an order still reflects what the customer paid even if the catalog changes later, and so totals are computed from server-held snapshots rather than trusting anything the client sends.
+- **One `AppDbContext` owns both ASP.NET Core Identity's tables and every domain entity**, rather than two separate contexts. A single migration history keeps the schema coherent; Domain stays Identity-agnostic regardless, since domain entities only ever hold a bare `Guid UserId` (see `ApplicationUser` in Infrastructure).
+- **Concurrency tokens use PostgreSQL's `xmin` system column** (`Product`, `InventoryItem`, `Order`) instead of a maintained `byte[] RowVersion` column — Postgres already increments `xmin` on every row update, so mapping it as `IsRowVersion()` gets optimistic concurrency for free with no extra column or application code to keep in sync.
+- **`Address` is mapped as an EF Core 8+ Complex Type** (`ComplexProperty`), not an owned entity — it's flattened into `ShippingAddress_*` columns on `Orders` with no separate table or shadow key, which is the more accurate mapping for a true value object.
+- **Foreign keys default to `Restrict`**, with `Cascade` reserved for entities that have no independent lifecycle from their parent (`ProductImage`→`Product`, `CartItem`→`Cart`, `OrderItem`→`Order`, `InventoryMovement`→`InventoryItem`, `Payment`→`Order`). In particular, nothing cascades from `Product` — a product with order or inventory history can't be hard-deleted at the DB level, which is intentional: the "delete product" endpoint (added in Phase 5) will set `ProductStatus.Discontinued` rather than issue a `DELETE`.
+- **`AppDbContextFactory` (`IDesignTimeDbContextFactory<AppDbContext>`)** lets `dotnet ef` build a context directly instead of loading the API's compiled host — see [§7 Database Migrations](#7-database-migrations) for why that also happens to be necessary on this machine.
 - More decisions are recorded here as each phase introduces them (e.g. why a fake `IPaymentService`, why BackgroundService instead of a message broker, idempotency key strategy).
 
 ## 13. Engineering Rules / Non-Goals
@@ -194,3 +227,29 @@ dotnet build EnterpriseCommerce.slnx        # succeeds, 0 errors/warnings
 dotnet test EnterpriseCommerce.slnx         # 20 passed, 0 failed
 ```
 Worth opening `Order.cs` and `InventoryItem.cs` directly to see the guarded methods, and their matching tests in `OrderTests.cs` / `InventoryItemTests.cs` to see the specific edge cases already locked in (cancel-a-delivered-order, reserve-more-than-available, fulfill-more-than-reserved, zero/negative quantity).
+
+### Phase 3 — PostgreSQL + EF Core ✅
+
+**What was built:**
+- `AppDbContext : IdentityDbContext<ApplicationUser, ApplicationRole, Guid>` in `Infrastructure/Data`, adding a `DbSet<T>` for all 13 domain entities alongside Identity's own tables.
+- `ApplicationUser`/`ApplicationRole` (Infrastructure/Authentication) — ASP.NET Core Identity's user/role types, extended with `FirstName`/`LastName`/`CreatedAt`. Domain entities reference users by `Guid UserId` only, never this type.
+- 13 `IEntityTypeConfiguration<T>` classes (`Infrastructure/Data/Configurations`) covering every entity: max lengths, `decimal(18,2)` precision on money fields, unique indexes (`Product.Sku`, `Category.Slug`, `Warehouse.Code`, `(ProductId, WarehouseId)` on `InventoryItem`, `(CartId, ProductId)` on `CartItem`, one cart per user, `Order.OrderNumber`, a filtered-unique index on `Order.IdempotencyKey`), explicit `OnDelete` behavior per relationship, and `xmin`-based optimistic concurrency on `Product`/`InventoryItem`/`Order`.
+- `Infrastructure/DependencyInjection.cs` — an `AddInfrastructure(IConfiguration)` extension wiring up `AddDbContext<AppDbContext>` (Npgsql) and `AddIdentity<ApplicationUser, ApplicationRole>`, called once from `Program.cs`. Fails fast at startup with a clear exception if `ConnectionStrings:DefaultConnection` isn't configured.
+- `AppDbContextFactory` for design-time `dotnet ef` support independent of the API host.
+- The `InitialCreate` migration — applied and verified against a real containerized Postgres (all 20 tables, correct indexes/constraints/cascade behavior spot-checked via `psql`).
+- `docker-compose.yml` (Postgres only for now — Redis and the API container join in later phases) and `.env.example`.
+
+**Why:** See [Design Decisions](#12-design-decisions) for the specific choices (single DbContext for Identity + domain, `xmin` concurrency, `Address` as a Complex Type, default-`Restrict` FKs). The broader reason to do the full schema now rather than splitting it further: one coherent initial migration is easier to reason about than schema churn spread across phases, and Identity's tables are just as much "the database model" as the domain tables are.
+
+**A wrinkle worth knowing about:** this machine's Windows Application Control policy blocks freshly-built native `.exe` apphosts, which broke both `dotnet run` and `dotnet ef`. Fixed with `<UseAppHost>false</UseAppHost>` on the API project (so `dotnet run` launches via the `dotnet` muxer) and by pointing EF tooling's `--startup-project` at Infrastructure itself via `AppDbContextFactory`. Neither change affects runtime behavior or Docker/Linux environments — it's a local Windows dev-machine quirk, documented in [§4](#4-how-to-run-locally) in case it recurs.
+
+**What to test:**
+```bash
+dotnet build EnterpriseCommerce.slnx && dotnet test EnterpriseCommerce.slnx   # unaffected, still 20 passed
+
+docker compose up -d postgres
+dotnet ef database update --project src/EnterpriseCommerce.Infrastructure --startup-project src/EnterpriseCommerce.Infrastructure
+docker exec <container-name> psql -U enterprise_commerce -d enterprise_commerce -c "\dt"   # 20 tables incl. AspNetUsers etc.
+
+dotnet run --project src/EnterpriseCommerce.API   # starts cleanly; open /swagger
+```
