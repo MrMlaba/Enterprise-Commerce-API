@@ -1,0 +1,44 @@
+## .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+[Dd]ebug/
+[Rr]elease/
+publish/
+*.dll
+*.pdb
+
+## Rider / VS Code
+.idea/
+*.iml
+.vscode/*
+!.vscode/extensions.json
+
+## Test results
+TestResults/
+coverage/
+*.trx
+
+## Environment / secrets
+.env
+.env.*
+!.env.example
+*.pfx
+appsettings.Local.json
+appsettings.*.Secrets.json
+
+## Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/npm-debug.log*
+
+## Docker
+docker-compose.override.yml
+
+## Misc
+*.log
+.DS_Store
+Thumbs.db

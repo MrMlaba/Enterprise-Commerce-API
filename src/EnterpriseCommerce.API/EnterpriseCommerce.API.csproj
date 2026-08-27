@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <ItemGroup>
+    <PackageReference Include="Swashbuckle.AspNetCore" Version="10.2.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EnterpriseCommerce.Application\EnterpriseCommerce.Application.csproj" />
+    <ProjectReference Include="..\EnterpriseCommerce.Infrastructure\EnterpriseCommerce.Infrastructure.csproj" />
+  </ItemGroup>
+
+</Project>
