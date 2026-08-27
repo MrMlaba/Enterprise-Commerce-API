@@ -138,11 +138,34 @@ dotnet ef database update --project src/EnterpriseCommerce.Infrastructure --star
 
 ## 8. Authentication
 
-> Introduced in Phase 4.
+ASP.NET Core Identity manages user/role storage and password hashing; a custom JWT layer on top issues short-lived access tokens and long-lived, rotating refresh tokens. There are no cookies — this is a pure bearer-token API.
+
+- **Access token**: JWT, HMAC-SHA256, 15 minutes, contains `sub` (user id), `email`, `role` (one claim per role), `first_name`/`last_name`. Sent as `Authorization: Bearer <token>`.
+- **Refresh token**: opaque random string, 7 days, returned once at login/register/refresh. Only its SHA-256 hash is stored (`RefreshToken.TokenHash`) — a leaked database can't be used to forge sessions.
+- **Rotation**: every `POST /auth/refresh` revokes the presented token and issues a new pair (`RefreshToken.Revoke(newHash)` records what it was replaced by). Reusing an already-rotated token fails with 401 — see `RefreshTokenTests`/the curl trace in Phase 4 below.
+- **Logout** revokes the presented refresh token only (not all of a user's sessions on other devices) and is idempotent — logging out twice is not an error.
+- **Password policy**: min length 8, requires upper/lower/digit (configured on `AddIdentity` in `Infrastructure/DependencyInjection.cs`); 5 failed attempts locks the account temporarily (`SignInManager.CheckPasswordSignInAsync(..., lockoutOnFailure: true)`).
+- **Roles**: `Admin`, `Manager`, `Customer` (`Domain.Constants.Roles`). New registrations get `Customer`. Authorization policies `AdminOnly` and `ManagerOrAdmin` are defined and ready for Phase 5's product/category endpoints to consume.
+
+**Dev credentials** (seeded automatically on startup, Development environment only — never present in a real deployment):
+
+| Role | Email | Password |
+|---|---|---|
+| Admin | `admin@enterprisecommerce.dev` | `Admin123!` |
+| Manager | `manager@enterprisecommerce.dev` | `Manager123!` |
+| Customer | `customer@enterprisecommerce.dev` | `Customer123!` |
 
 ## 9. API Endpoints
 
-> Documented per module as each phase lands; full endpoint list will live here and in Swagger.
+| Method | Route | Auth | Description |
+|---|---|---|---|
+| POST | `/api/v1/auth/register` | Anonymous | Create an account (assigned the `Customer` role), returns tokens |
+| POST | `/api/v1/auth/login` | Anonymous | Exchange email/password for tokens |
+| POST | `/api/v1/auth/refresh` | Anonymous | Rotate a refresh token for a new access/refresh pair |
+| POST | `/api/v1/auth/logout` | Authenticated | Revoke a refresh token |
+| GET | `/api/v1/users/me` | Authenticated | Current user's profile |
+
+All `auth/*` routes are rate-limited (10 requests/minute per IP) against brute-force/credential-stuffing. Full documentation lives in Swagger (`/swagger`) as each module lands.
 
 ## 10. Testing
 
@@ -173,6 +196,10 @@ Unit tests live in `tests/EnterpriseCommerce.Tests/Unit`, integration tests in `
 - **`Address` is mapped as an EF Core 8+ Complex Type** (`ComplexProperty`), not an owned entity — it's flattened into `ShippingAddress_*` columns on `Orders` with no separate table or shadow key, which is the more accurate mapping for a true value object.
 - **Foreign keys default to `Restrict`**, with `Cascade` reserved for entities that have no independent lifecycle from their parent (`ProductImage`→`Product`, `CartItem`→`Cart`, `OrderItem`→`Order`, `InventoryMovement`→`InventoryItem`, `Payment`→`Order`). In particular, nothing cascades from `Product` — a product with order or inventory history can't be hard-deleted at the DB level, which is intentional: the "delete product" endpoint (added in Phase 5) will set `ProductStatus.Discontinued` rather than issue a `DELETE`.
 - **`AppDbContextFactory` (`IDesignTimeDbContextFactory<AppDbContext>`)** lets `dotnet ef` build a context directly instead of loading the API's compiled host — see [§7 Database Migrations](#7-database-migrations) for why that also happens to be necessary on this machine.
+- **API versioning is a route-prefix convention (`ApiControllerBase` → `api/v1/[controller]`), not the `Asp.Versioning` package.** The spec's actual requirement — v1 routes today, room for v2 later without breaking clients — is fully met by a shared base controller; a versioning library's content-negotiation/deprecation machinery isn't needed yet. A future v2 controller inherits a parallel `api/v2/[controller]` base and lives alongside v1 untouched.
+- **No generic repository layer.** `AuthService` (and later Application-facing services) inject `AppDbContext` directly rather than going through an `IRepository<T>` wrapper — `DbSet<T>`/LINQ already *is* the repository/unit-of-work pattern, and the project's own engineering rules explicitly rule out adding an abstraction on top of an abstraction. The `Infrastructure/Repositories` folder stays reserved for a narrower, genuinely-justified case (e.g. a `Product` search/filter query worth encapsulating) if one shows up in Phase 5.
+- **Refresh tokens store only a SHA-256 hash, never the raw value** — same reasoning as password hashing: a database leak shouldn't be enough to forge sessions. The raw token is returned to the client exactly once, at issuance.
+- **A minimal exception handler (`DomainExceptionHandler`) and rate limiting/CORS were pulled forward from their originally-planned later phases** because Auth is the first phase with real endpoints, and unhandled exceptions or unrestricted `/auth/login` attempts would make it look broken from day one. Phase 10 (Validation & global exception handling) builds on `DomainExceptionHandler` rather than replacing it — adding FluentValidation-shaped 400s and richer `ProblemDetails` on top of the mapping already here.
 - More decisions are recorded here as each phase introduces them (e.g. why a fake `IPaymentService`, why BackgroundService instead of a message broker, idempotency key strategy).
 
 ## 13. Engineering Rules / Non-Goals
@@ -253,3 +280,37 @@ docker exec <container-name> psql -U enterprise_commerce -d enterprise_commerce 
 
 dotnet run --project src/EnterpriseCommerce.API   # starts cleanly; open /swagger
 ```
+
+### Phase 4 — Authentication & Authorization ✅
+
+**What was built:**
+- JWT access tokens (15 min, HMAC-SHA256) + rotating opaque refresh tokens (7 days, stored only as a SHA-256 hash) — `JwtOptions`, `IJwtTokenService`/`JwtTokenService` in `Infrastructure/Authentication`.
+- `IAuthService`/`AuthService`: register, login (via `SignInManager.CheckPasswordSignInAsync` for built-in lockout tracking), refresh (revoke-and-reissue), logout (revoke, idempotent), get-current-user. Application defines the interface + DTOs (`RegisterRequest`, `LoginRequest`, `RefreshTokenRequest`, `AuthResponse`, `UserDto`); Infrastructure implements it against `UserManager`/`SignInManager`/`AppDbContext`.
+- `ICurrentUserService`/`CurrentUserService` — reads the authenticated user's id/email/roles off `HttpContext.User`'s claims, for any later service that needs "who is making this request" (Cart, Orders, Audit).
+- `AuthController` (`POST /auth/register|login|refresh|logout`) and `UsersController` (`GET /users/me`), both under the new `ApiControllerBase` (`api/v1/[controller]` route convention).
+- `DbInitializer`: seeds the three roles and one dev account per role (Development only — see [§8 Authentication](#8-authentication) for credentials); `Program.cs` also auto-applies pending migrations in Development for a zero-friction `dotnet run`.
+- JWT bearer authentication + two named authorization policies (`AdminOnly`, `ManagerOrAdmin`) via `AddJwtAuthentication` (`API/Extensions`), overriding Identity's default cookie scheme.
+- `DomainExceptionHandler` (`IExceptionHandler`) — minimal global exception handling pulled forward from Phase 10 (see [Design Decisions](#12-design-decisions)); maps `NotFoundException`→404, `DuplicateResourceException`→409, `InvalidCredentialsException`→401, other `DomainException`→400, anything else→500 with no leaked details.
+- Rate limiting (10 req/min on `auth/*`, 100 req/min global per IP) and CORS (`Cors:AllowedOrigins`, empty by default, dev-configured for a future Vite frontend at `localhost:5173`).
+- Swagger's "Authorize" button now works — a JWT bearer security scheme is registered so you can paste an access token and call authenticated endpoints straight from `/swagger`.
+- 8 new unit tests (`JwtTokenServiceTests`, `RefreshTokenTests`) — 28 total, all passing.
+
+**Why:** See [Design Decisions](#12-design-decisions) for the specific calls (route-prefix versioning instead of a package, no generic repository layer, hash-only refresh token storage, why exception handling/CORS/rate-limiting got pulled forward into this phase instead of waiting).
+
+**What to test:**
+```bash
+dotnet build EnterpriseCommerce.slnx && dotnet test EnterpriseCommerce.slnx   # 0 errors, 28 passed
+
+docker compose up -d postgres
+dotnet run --project src/EnterpriseCommerce.API   # auto-migrates + seeds roles/dev users in Development
+```
+Then, against `/swagger` or curl:
+- `POST /api/v1/auth/login` with the seeded admin credentials above → 200 with `accessToken`/`refreshToken`.
+- `GET /api/v1/users/me` with no `Authorization` header → 401; with `Authorization: Bearer <accessToken>` → 200 with the profile.
+- `POST /api/v1/auth/register` twice with the same email → second call 409. Password under 8 characters → 400.
+- `POST /api/v1/auth/login` with a wrong password → 401.
+- `POST /api/v1/auth/refresh` with a refresh token, then again with the *same* (now-rotated) token → second call 401 (proves rotation revokes the old token).
+- `POST /api/v1/auth/logout`, then try to refresh with that same token → 401. Logout again with the same token → still 204 (idempotent).
+- Hit `/api/v1/auth/login` more than 10 times in a minute → 429.
+
+I ran every one of these against a real containerized Postgres before writing this up — see the transcript for the exact curl commands and responses.

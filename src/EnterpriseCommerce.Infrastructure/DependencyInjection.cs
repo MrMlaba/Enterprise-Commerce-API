@@ -1,3 +1,4 @@
+using EnterpriseCommerce.Application.Interfaces;
 using EnterpriseCommerce.Infrastructure.Authentication;
 using EnterpriseCommerce.Infrastructure.Data;
 using Microsoft.AspNetCore.Identity;
@@ -30,6 +31,13 @@ public static class DependencyInjection
             })
             .AddEntityFrameworkStores<AppDbContext>()
             .AddDefaultTokenProviders();
+
+        services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
+
+        services.AddHttpContextAccessor();
+        services.AddScoped<ICurrentUserService, CurrentUserService>();
+        services.AddScoped<IJwtTokenService, JwtTokenService>();
+        services.AddScoped<IAuthService, AuthService>();
 
         return services;
     }
