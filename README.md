@@ -134,6 +134,12 @@ Unit tests live in `tests/EnterpriseCommerce.Tests/Unit`, integration tests in `
 - **Controller-based API, not minimal APIs.** With this many endpoints/modules, controllers plus filters/attributes give clearer organization than a large `Program.cs` full of `MapGet`/`MapPost` calls.
 - **Single `EnterpriseCommerce.Tests` project with `Unit/`/`Integration/` folders**, rather than two separate test projects, to keep the solution simpler; integration tests are isolated by trait/category instead of assembly boundary.
 - **`Directory.Build.props`** centralizes `TargetFramework`, `Nullable`, and `ImplicitUsings` so every project stays consistent without repeating MSBuild properties per `.csproj`.
+- **`Product` has no persisted stock field.** Authoritative stock lives on `InventoryItem` (product × warehouse), so there's exactly one source of truth for "how many are available" instead of a `Product.StockQuantity` that can drift out of sync with the Inventory module. Total available stock across warehouses is a query-time aggregation, added when the Product API lands.
+- **Stock mutation is guarded, not open properties.** `InventoryItem.QuantityOnHand`/`QuantityReserved` have private setters; every change goes through `Receive`/`Reserve`/`Release`/`Fulfill`/`Adjust`/`TransferOut`/`TransferIn`, each of which validates the invariant (e.g. can't reserve more than available) and appends an `InventoryMovement` audit record itself — so "every stock adjustment creates a history record" is enforced by the entity, not by callers remembering to do it.
+- **`Order.Status` is a guarded state machine on the entity**, not a bare settable enum — `Confirm()/StartProcessing()/Ship()/Deliver()/Cancel()/Refund()` each check the current status and throw `InvalidOrderStateException` on an illegal transition (e.g. cancelling a delivered order). This keeps the lifecycle rule enforced in one place instead of scattered `if` checks in services/controllers.
+- **`UserId` fields are plain `Guid`, with no navigation property to a `User` entity.** ASP.NET Core Identity's `ApplicationUser` is a framework type and lives in Infrastructure (Phase 4); Domain and Application only ever need the id, which keeps Domain free of any Identity/EF Core reference.
+- **One value object for now: `Address`** (used for `Order.ShippingAddress`), implemented as an immutable C# `record` for structural equality. Money fields stay plain `decimal` rather than a `Money` value object — this project has one currency, so a wrapper type would add ceremony without solving a real problem yet.
+- **`OrderItem`/order-time fields snapshot product name, SKU, and price** at the moment the order is created, rather than pointing back to live `Product` data — required so an order still reflects what the customer paid even if the catalog changes later, and so totals are computed from server-held snapshots rather than trusting anything the client sends.
 - More decisions are recorded here as each phase introduces them (e.g. why a fake `IPaymentService`, why BackgroundService instead of a message broker, idempotency key strategy).
 
 ## 13. Engineering Rules / Non-Goals
@@ -168,3 +174,23 @@ dotnet build EnterpriseCommerce.slnx   # should succeed, 0 errors/warnings
 dotnet test EnterpriseCommerce.slnx    # should run (no tests yet — that's expected until Phase 13)
 dotnet run --project src/EnterpriseCommerce.API   # API starts; Swagger at /swagger once you hit it
 ```
+
+### Phase 2 — Domain Entities & Database Model ✅
+
+**What was built:**
+- 14 entities covering every table from the spec's data model: `Category`, `Product`, `ProductImage`, `Warehouse`, `InventoryItem`, `InventoryMovement`, `Cart`, `CartItem`, `Order`, `OrderItem`, `Payment`, `RefreshToken`, `AuditLog`, plus a shared `BaseEntity` (Id/CreatedAt/UpdatedAt).
+- 4 enums: `ProductStatus`, `OrderStatus`, `PaymentStatus`, `StockMovementType`.
+- 1 value object: `Address` (immutable record), used for `Order.ShippingAddress`.
+- 6 domain exceptions: `DomainException` (base), `NotFoundException`, `InsufficientStockException`, `InvalidOrderStateException`, `DuplicateResourceException`, `InvalidQuantityException` — these get mapped to HTTP status codes by the global exception middleware in a later phase.
+- `Domain.Constants.Roles` — the three role names (`Admin`, `Manager`, `Customer`) as constants shared between ASP.NET Core Identity role seeding and `[Authorize(Roles = ...)]` attributes later.
+- Rich behavior on the two entities with real business rules: `Order` (guarded status transitions) and `InventoryItem` (guarded stock mutation with automatic audit trail). See [Design Decisions](#12-design-decisions) for why.
+- 20 unit tests in `tests/EnterpriseCommerce.Tests/Unit/Domain/` covering the order lifecycle (including illegal transitions), inventory reserve/fulfill/adjust/transfer, and cart quantity validation — all passing, zero external dependencies (no DB needed to test business rules).
+
+**Why:** This is the one layer with zero framework dependencies, so it's the cheapest place to put real business rules and the cheapest place to test them (no database, no HTTP, no mocks — just object construction and assertions). Putting the order state machine and stock-mutation guards here, rather than in Application services, means the invariants hold no matter what calls into them later.
+
+**What to test:**
+```bash
+dotnet build EnterpriseCommerce.slnx        # succeeds, 0 errors/warnings
+dotnet test EnterpriseCommerce.slnx         # 20 passed, 0 failed
+```
+Worth opening `Order.cs` and `InventoryItem.cs` directly to see the guarded methods, and their matching tests in `OrderTests.cs` / `InventoryItemTests.cs` to see the specific edge cases already locked in (cancel-a-delivered-order, reserve-more-than-available, fulfill-more-than-reserved, zero/negative quantity).
