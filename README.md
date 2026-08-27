@@ -25,9 +25,9 @@ EnterpriseCommerce.Domain          → Entities, enums, domain exceptions, value
 **Why this shape:**
 
 - **Domain has zero project references.** Entities and business rules that belong to the domain never depend on EF Core, ASP.NET Core, or any framework — they're plain C#. This keeps core business rules testable and framework-agnostic.
-- **Application depends only on Domain.** Service interfaces (e.g. `IProductService`, `IOrderService`) and DTOs live here. Controllers talk to these interfaces, never to EF Core or repositories directly — this is what keeps business logic out of controllers.
-- **Infrastructure implements Application's interfaces.** EF Core `DbContext`, repository implementations, Redis cache implementation, JWT token generation internals, and the fake payment provider all live here. This is the only layer allowed to know about PostgreSQL, Redis, or other concrete technology.
-- **API is a thin edge.** Controllers validate the request shape (via model binding + FluentValidation), call an Application-layer service, and translate the result to an HTTP response. No business rules, no direct database access.
+- **Application depends on Domain, plus EF Core's abstractions (not a project reference to Infrastructure).** Service interfaces, DTOs, validators, and mapping live here. As of Phase 5, so do the *implementations* of framework-agnostic services (`ProductService`, `CategoryService`, ...) — they query through `IApplicationDbContext`, an interface exposing just `DbSet<T>`/`SaveChangesAsync`, so they stay unit-testable via EF Core's InMemory provider without any project reference to Infrastructure. Controllers only ever talk to interfaces, never to EF Core or a concrete `DbContext` directly — this is what keeps business logic out of controllers.
+- **Infrastructure implements those interfaces where a real framework is involved.** `AppDbContext` (implementing `IApplicationDbContext`), ASP.NET Core Identity, JWT token generation, Redis, and the fake payment provider all live here — this is the only layer allowed to know about PostgreSQL, Npgsql, Identity, or other concrete technology. `AuthService` is the one Application-facing service implemented *here* rather than in Application, precisely because it's an unavoidable wrapper around Identity's `UserManager`/`SignInManager`. See [Design Decisions](#12-design-decisions) for the full reasoning on when a service belongs in which layer.
+- **API is a thin edge.** Controllers validate the request shape (via model binding, moving to FluentValidation in Phase 10), call an Application-layer service, and translate the result to an HTTP response. No business rules, no direct database access.
 
 This gives most of the benefit of "Clean Architecture" (testability, framework isolation, clear dependency direction) without ceremony the project doesn't need yet — e.g. no MediatR/CQRS pipeline, no generic repository-of-everything, no separate persistence-model/domain-model mapping layer unless a real need for it shows up. If select modules are later split into microservices, Application-layer service boundaries are the natural seams.
 
@@ -164,6 +164,16 @@ ASP.NET Core Identity manages user/role storage and password hashing; a custom J
 | POST | `/api/v1/auth/refresh` | Anonymous | Rotate a refresh token for a new access/refresh pair |
 | POST | `/api/v1/auth/logout` | Authenticated | Revoke a refresh token |
 | GET | `/api/v1/users/me` | Authenticated | Current user's profile |
+| GET | `/api/v1/products` | Anonymous | Paginated product list — `page`, `pageSize`, `search`, `category` (slug), `minPrice`, `maxPrice`, `sortBy` (`name`\|`price`\|`createdAt`), `sortOrder` (`asc`\|`desc`) |
+| GET | `/api/v1/products/{id}` | Anonymous | Single product (any status, including Discontinued) |
+| POST | `/api/v1/products` | Manager/Admin | Create a product |
+| PUT | `/api/v1/products/{id}` | Manager/Admin | Update a product (SKU immutable) |
+| DELETE | `/api/v1/products/{id}` | Manager/Admin | Soft-delete (sets `Discontinued`) |
+| GET | `/api/v1/categories` | Anonymous | List all categories with active product counts |
+| GET | `/api/v1/categories/{id}` | Anonymous | Single category |
+| POST | `/api/v1/categories` | Manager/Admin | Create a category |
+| PUT | `/api/v1/categories/{id}` | Manager/Admin | Update a category |
+| DELETE | `/api/v1/categories/{id}` | Manager/Admin | Delete a category (400 if it still has products) |
 
 All `auth/*` routes are rate-limited (10 requests/minute per IP) against brute-force/credential-stuffing. Full documentation lives in Swagger (`/swagger`) as each module lands.
 
@@ -181,6 +191,12 @@ Unit tests live in `tests/EnterpriseCommerce.Tests/Unit`, integration tests in `
 
 ## 12. Design Decisions
 
+- **Application-layer services vs. Infrastructure-layer services — a deliberate split.** Auth's `AuthService` lives in Infrastructure because it's fundamentally a wrapper around Identity's `UserManager`/`SignInManager` — framework types with no meaningful abstraction to put in front of them. Products/Categories (and Cart/Orders/Inventory later) are pure domain orchestration with no such coupling, so `ProductService`/`CategoryService` live in **Application** instead, depending on a new `IApplicationDbContext` interface (`DbSet<T>` properties + `SaveChangesAsync`, implemented by `AppDbContext`). This keeps genuinely framework-agnostic business logic in Application — testable via EF Core's InMemory provider with zero mocking — while framework-specific code stays confined to Infrastructure. It's a small, explicit exception to "Application depends only on Domain" (Application now also references `Microsoft.EntityFrameworkCore`, for the `DbSet<T>` abstraction only — never Npgsql, never Identity), and it's the same split used by several widely-cited Clean Architecture reference implementations.
+- **Search/filter queries avoid Npgsql-specific SQL functions** (`EF.Functions.ILike`) in favor of `.ToLower().Contains(...)`, even though the former is more idiomatic Postgres. Application-layer code stays provider-agnostic on purpose — that's what makes the InMemory-provider unit tests possible without touching a real database.
+- **A real EF Core lesson learned building this phase, worth remembering for Cart/Orders:** entities here client-generate their `Guid Id` in a property initializer (`= Guid.NewGuid()`), so the ID already has a non-default value the moment `new Product()` runs. That's fine when the whole graph is new (`_db.Products.Add(product)` marks the entire reachable graph `Added`). But adding a *new* child only to an *already-tracked* parent's navigation collection (e.g. `product.Images.Add(newImage)` on a `Product` that came from a prior query) does **not** reliably mark it `Added` — EF Core's change-tracking heuristic sees a non-default key on an entity it hasn't seen before and assumes it's an *existing* row, marking it `Modified` instead, which then fails with `DbUpdateConcurrencyException` because no such row exists. The fix is to add new children to the `DbSet<T>` directly (`_db.ProductImages.Add(newImage)`), which tracks them unambiguously. `ProductService.UpdateAsync` and its test (`ProductServiceTests.UpdateAsync_ReplacesImageSet`) are the reference for this pattern — Cart's "add item to an existing cart" and Order's "add item to an existing order" will hit the exact same shape of problem.
+- **Product delete is a soft delete** (`ProductStatus.Discontinued`), matching the `Restrict`-by-default FK policy from Phase 3 — see that section below. Discontinued products are excluded from `GET /products` but still retrievable by direct id (so Admin/Manager tooling can still manage them).
+- **SKU is immutable after creation** — `UpdateProductRequest` has no `Sku` field. Barcodes/external references may already depend on it; create a new product to change it.
+- **Enums serialize as strings, globally** (`JsonStringEnumConverter` registered once in `Program.cs`), not per-DTO. `ProductDto.Status` is a typed `ProductStatus`, and Swagger's generated schema automatically shows it as a string enum with no extra configuration — this benefits every future phase with an enum (`OrderStatus`, `PaymentStatus`, `StockMovementType`) for free.
 - **Modular monolith, not microservices.** Module boundaries are enforced at the Application-service level so it can be split later if needed, but a single deployable is far easier to build, test, and reason about at this stage. See [Engineering Rules](#13-engineering-rules--non-goals).
 - **Controller-based API, not minimal APIs.** With this many endpoints/modules, controllers plus filters/attributes give clearer organization than a large `Program.cs` full of `MapGet`/`MapPost` calls.
 - **Single `EnterpriseCommerce.Tests` project with `Unit/`/`Integration/` folders**, rather than two separate test projects, to keep the solution simpler; integration tests are isolated by trait/category instead of assembly boundary.
@@ -314,3 +330,35 @@ Then, against `/swagger` or curl:
 - Hit `/api/v1/auth/login` more than 10 times in a minute → 429.
 
 I ran every one of these against a real containerized Postgres before writing this up — see the transcript for the exact curl commands and responses.
+
+### Phase 5 — Product & Category APIs ✅
+
+**What was built:**
+- `IApplicationDbContext` (`Application/Interfaces`) — the new abstraction described in [Design Decisions](#12-design-decisions), implemented by `AppDbContext`.
+- `IProductService`/`ProductService` and `ICategoryService`/`CategoryService` in **Application** (not Infrastructure) — full CRUD, both registered via a new `Application/DependencyInjection.cs` (`AddApplication()`).
+- `PagedResult<T>` (`Application/DTOs/Common`) — a reusable database-level pagination helper (`CountAsync` + `Skip/Take` as two queries, never materializing the full result set), matching the spec's exact response shape (`items`/`page`/`pageSize`/`totalItems`/`totalPages`).
+- `ProductsController`/`CategoriesController`: `GET`/`GET by id` anonymous, `POST`/`PUT`/`DELETE` behind the `ManagerOrAdmin` policy from Phase 4. Query-level search (name+description), category-slug filter, min/max price filter, sort (`name`\|`price`\|`createdAt`, `asc`\|`desc`), and pagination — all translated to SQL, no in-memory filtering.
+- `ProductMappings`/`CategoryMappings` (`Application/Mapping`) — the Entity→DTO projection expressions, reused by both the paged list and the by-id lookup so there's one definition of "what a ProductDto looks like."
+- Global `JsonStringEnumConverter` registration so every enum (starting with `ProductStatus`) serializes as a string in both requests and Swagger's schema, with zero per-DTO code.
+- 18 new tests: 12 `ProductServiceTests` + 6 `CategoryServiceTests`, run against EF Core's InMemory provider (no database needed) — 46 total, all passing.
+
+**Why:** The headline decision is architectural — see [Design Decisions](#12-design-decisions) for why `ProductService`/`CategoryService` live in Application via `IApplicationDbContext`, unlike `AuthService`. Building this phase also surfaced a real, non-obvious EF Core change-tracking bug (documented in the same section) that will matter again for Cart and Orders.
+
+**What to test:**
+```bash
+dotnet build EnterpriseCommerce.slnx && dotnet test EnterpriseCommerce.slnx   # 0 errors, 46 passed
+
+docker compose up -d postgres
+dotnet run --project src/EnterpriseCommerce.API
+```
+Then, against `/swagger` or curl (as the seeded admin/customer from Phase 4):
+- `POST /api/v1/categories` as Admin → 201; as Customer → 403; as anonymous → 401.
+- `POST /api/v1/categories` twice with the same slug → second call 409.
+- `POST /api/v1/products` with images, then `GET /api/v1/products?search=...` → matches on name or description.
+- `GET /api/v1/products?category=electronics&minPrice=200&maxPrice=2000&sortBy=price&sortOrder=desc` → filtered, sorted correctly.
+- `GET /api/v1/products?page=0` → 400 (pagination validated via `[ApiController]`'s automatic model validation).
+- `DELETE /api/v1/products/{id}` as Manager → 204; the product disappears from `GET /api/v1/products` but `GET /api/v1/products/{id}` still returns it with `"status": "Discontinued"`.
+- `DELETE /api/v1/categories/{id}` on a category that still has products → 400.
+- Check `/swagger/v1/swagger.json`: `ProductStatus` shows as a string enum (`Draft`/`Active`/`Discontinued`), not an integer.
+
+I ran all of this against a real containerized Postgres — see the transcript for the exact curl commands and responses, including the full diagnosis of the EF Core tracking bug caught along the way.

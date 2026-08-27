@@ -18,6 +18,7 @@ public static class DependencyInjection
                 "or the ConnectionStrings__DefaultConnection environment variable.");
 
         services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
+        services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<AppDbContext>());
 
         services.AddIdentity<ApplicationUser, ApplicationRole>(options =>
             {

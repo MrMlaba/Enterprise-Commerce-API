@@ -1,6 +1,8 @@
+using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using EnterpriseCommerce.API.Extensions;
 using EnterpriseCommerce.API.Middleware;
+using EnterpriseCommerce.Application;
 using EnterpriseCommerce.Infrastructure;
 using EnterpriseCommerce.Infrastructure.Data;
 using Microsoft.AspNetCore.RateLimiting;
@@ -11,6 +13,7 @@ var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
 
+builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddJwtAuthentication(builder.Configuration);
 
@@ -48,7 +51,8 @@ builder.Services.AddRateLimiter(options =>
             }));
 });
 
-builder.Services.AddControllers();
+builder.Services.AddControllers()
+    .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {

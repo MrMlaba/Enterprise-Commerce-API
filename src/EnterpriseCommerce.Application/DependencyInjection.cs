@@ -1,0 +1,16 @@
+using EnterpriseCommerce.Application.Interfaces;
+using EnterpriseCommerce.Application.Services;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace EnterpriseCommerce.Application;
+
+public static class DependencyInjection
+{
+    public static IServiceCollection AddApplication(this IServiceCollection services)
+    {
+        services.AddScoped<IProductService, ProductService>();
+        services.AddScoped<ICategoryService, CategoryService>();
+
+        return services;
+    }
+}

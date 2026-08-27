@@ -1,3 +1,4 @@
+using EnterpriseCommerce.Application.Interfaces;
 using EnterpriseCommerce.Domain.Entities;
 using EnterpriseCommerce.Infrastructure.Authentication;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -9,8 +10,10 @@ namespace EnterpriseCommerce.Infrastructure.Data;
 /// Owns the full schema: ASP.NET Core Identity's tables (via the IdentityDbContext base) plus every
 /// domain entity. A single DbContext keeps the schema and migration history coherent; Domain entities
 /// stay Identity-agnostic by referencing users through a bare Guid UserId (see ApplicationUser).
+/// Implements IApplicationDbContext so Application-layer services can depend on the abstraction
+/// instead of this concrete, Identity-flavored class.
 /// </summary>
-public class AppDbContext : IdentityDbContext<ApplicationUser, ApplicationRole, Guid>
+public class AppDbContext : IdentityDbContext<ApplicationUser, ApplicationRole, Guid>, IApplicationDbContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
     {
