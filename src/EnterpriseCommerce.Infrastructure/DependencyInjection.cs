@@ -2,6 +2,7 @@ using EnterpriseCommerce.Application.Interfaces;
 using EnterpriseCommerce.Infrastructure.Authentication;
 using EnterpriseCommerce.Infrastructure.Caching;
 using EnterpriseCommerce.Infrastructure.Data;
+using EnterpriseCommerce.Infrastructure.ExternalServices;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -65,6 +66,9 @@ public static class DependencyInjection
             return ConnectionMultiplexer.Connect(options);
         });
         services.AddScoped<ICacheService, RedisCacheService>();
+
+        // Swap for a real provider (e.g. StripePaymentGateway) here when one exists — nothing else changes.
+        services.AddScoped<IPaymentGateway, FakePaymentGateway>();
 
         return services;
     }

@@ -195,6 +195,8 @@ ASP.NET Core Identity manages user/role storage and password hashing; a custom J
 | POST | `/api/v1/inventory/adjust` | Manager/Admin | Manual correction (stock take, damage, etc.) — creates the InventoryItem if it doesn't exist yet |
 | POST | `/api/v1/inventory/transfer` | Manager/Admin | Move stock between two warehouses |
 | GET | `/api/v1/inventory/movements` | Manager/Admin | Paginated movement history — `productId`, `warehouseId` filters |
+| POST | `/api/v1/payments` | Authenticated | Charge an order's Total (own orders only, unless Manager/Admin) |
+| GET | `/api/v1/payments/{id}` | Authenticated | A single payment (own orders only, unless Manager/Admin) |
 
 All `auth/*` routes are rate-limited (10 requests/minute per IP) against brute-force/credential-stuffing. `warehouses`/`inventory/*` aren't in the original endpoint list but are necessary for it to be usable at all — see [Design Decisions](#12-design-decisions). Full documentation lives in Swagger (`/swagger`) as each module lands.
 
@@ -235,6 +237,10 @@ Application-layer service tests (`Unit/Application`) run against a real SQLite i
 - **`POST /orders/{id}/{confirm,process,ship,deliver}` also aren't in the spec's literal endpoint list** (only `/cancel` is) — but the order lifecycle (`Pending → Confirmed → Processing → Shipped → Delivered`) is explicitly required, and the `Order` entity's state machine from Phase 2 would otherwise be unreachable from the API. Matches the one action-endpoint pattern the spec does show (`POST /orders/{id}/cancel`), gated behind `ManagerOrAdmin` since customers shouldn't be able to mark their own order shipped.
 - **A real, latent EF Core bug surfaced building this phase, worth remembering for anything else that creates child records from inside a domain method:** `InventoryItem.Fulfill/Adjust/TransferOut/TransferIn/Receive` each create an `InventoryMovement` via `Movements.Add(...)` internally — exactly the same "client-generated Guid key on an already-tracked parent" gotcha from Phase 5 (`ProductService`), just triggered from *inside* a domain entity instead of a service. The fix follows the same shape: these methods now *return* the `InventoryMovement` they create, and every caller (`InventoryService`, `OrderService`) explicitly does `_db.InventoryMovements.Add(returnedMovement)` rather than relying on the collection add alone. This one would have broken in production against real Postgres too — it's not a SQLite artifact — and testing caught it before manual verification did.
 - **Tests moved from EF Core's own InMemory provider to SQLite in-memory mode.** Building this phase's tests, InMemory turned out unable to even materialize an `Order` (its `ShippingAddress` Complex Type crashes InMemory's query shaper) and silently skips real transactions and foreign-key enforcement — the last of which had been quietly letting `Cart`/`Order` tests reference nonexistent users. SQLite is a real relational database, so Complex Types, transactions, and FK constraints all behave correctly; it needed its own small set of provider-conditional accommodations in return (see `AppDbContext.OnModelCreating`): the Postgres-only `xmin` concurrency columns are unmapped rather than reconfigured under non-Postgres providers, and `DateTimeOffset` columns get a lossless `DateTime` conversion (every timestamp here is created via `.UtcNow`, so nothing is lost) because SQLite's provider won't translate `ORDER BY` on `DateTimeOffset` at all. None of this affects Postgres — verified by running every scenario below against a real containerized instance regardless.
+- **`IPaymentGateway` (the swappable "provider" boundary) and `IPaymentService` (the Application-facing orchestrator controllers call) are deliberately two different interfaces**, not one — the spec's own suggested name (`IPaymentService`) maps to the *orchestrator* here, kept consistent with the project's `I{Noun}Service` naming for every other Application-facing service (`ICartService`, `IOrderService`, ...). The actually-swappable-for-Stripe piece is `IPaymentGateway`, mirroring how `IJwtTokenService` (Phase 4) is Infrastructure-internal while `IAuthService` is what the API depends on. Swapping in a real provider later means writing one `IPaymentGateway` implementation and changing one DI registration — `PaymentService`, `PaymentsController`, and the `Order`/`Payment` domain model don't change at all.
+- **The fake gateway always succeeds** — it exists to unblock the order flow end-to-end, not to simulate a flaky processor. The failure path (`PaymentStatus.Failed`, retry re-using the same `Payment` row) is exercised by a controllable test double in `PaymentServiceTests` instead, which is more precise than trying to make the "real" fake conditionally fail via some magic amount.
+- **A successful payment auto-confirms the order** (`Order.Confirm()`, only if it's still `Pending`) — closing the loop flagged as a TODO back in Phase 8, where `Confirm` was a manual Manager/Admin action because Payments didn't exist yet. This is the one place Payments and Orders are coupled; everything else about payment processing (charging, retry, status) is self-contained in `PaymentService`.
+- **Retrying a failed payment reuses the same `Payment` row** rather than creating a new one — `Payment.OrderId` has a unique index (one payment per order, from Phase 3), so this isn't optional so much as it's the schema's own constraint; `PaymentService.CreatePaymentAsync` just makes the reuse explicit and intentional rather than something that would otherwise throw a constraint violation.
 - **Enums serialize as strings, globally** (`JsonStringEnumConverter` registered once in `Program.cs`), not per-DTO. `ProductDto.Status` is a typed `ProductStatus`, and Swagger's generated schema automatically shows it as a string enum with no extra configuration — this benefits every future phase with an enum (`OrderStatus`, `PaymentStatus`, `StockMovementType`) for free.
 - **Modular monolith, not microservices.** Module boundaries are enforced at the Application-service level so it can be split later if needed, but a single deployable is far easier to build, test, and reason about at this stage. See [Engineering Rules](#13-engineering-rules--non-goals).
 - **Controller-based API, not minimal APIs.** With this many endpoints/modules, controllers plus filters/attributes give clearer organization than a large `Program.cs` full of `MapGet`/`MapPost` calls.
@@ -491,3 +497,28 @@ Then, as Admin/Manager and the seeded customer:
 - `POST /inventory/transfer` between two warehouses → stock moves atomically; `GET /inventory/{productId}` shows both warehouses' updated quantities.
 
 I ran every one of these against a real containerized Postgres — including the `Ship` step specifically, since that's the exact flow where the `InventoryMovement` tracking bug lived, to confirm the fix holds outside of SQLite too.
+
+### Phase 9 — Payments ✅
+
+**What was built:**
+- `IPaymentGateway` (Application) / `FakePaymentGateway` (`Infrastructure/ExternalServices` — the folder scaffolded back in Phase 1 for exactly this) — the swappable payment-processor boundary. Always succeeds; returns a fake provider reference.
+- `IPaymentService`/`PaymentService` (Application, `IApplicationDbContext`) — the orchestrator `PaymentsController` calls: looks up the order (with the same ownership rule as `OrderService`), guards against paying a cancelled/refunded order or one already successfully paid, charges the order's server-computed `Total` via `IPaymentGateway`, records the outcome, and auto-confirms the order on success.
+- `PaymentsController`: `POST /api/v1/payments` (`{ orderId }` only — no amount field), `GET /api/v1/payments/{id}`.
+- 10 new tests (`PaymentServiceTests`), including a controllable `TestPaymentGateway` double that can simulate a failed charge — something the always-succeeding production fake can't exercise on its own. 97 tests total, all passing.
+
+**Why:** The two-interface split (`IPaymentGateway` vs. `IPaymentService`) and why the fake gateway doesn't simulate failures itself are both in [Design Decisions](#12-design-decisions), along with why a successful payment auto-confirms the order — the one deliberate coupling point between this phase and Phase 8's order lifecycle.
+
+**What to test:**
+```bash
+dotnet build EnterpriseCommerce.slnx && dotnet test EnterpriseCommerce.slnx   # 0 errors, 97 passed
+
+docker compose up -d
+dotnet run --project src/EnterpriseCommerce.API
+```
+Then, as the seeded customer (with a Pending order from checkout):
+- `POST /api/v1/payments` with that order's id → 201, `status: "Successful"`, `amount` equals the order's `Total`. `GET /api/v1/orders/{id}` right after → `status: "Confirmed"`.
+- `POST /api/v1/payments` again for the same order → 409, already paid.
+- `POST /api/v1/payments` for a cancelled order → 400. For a non-existent order → 404.
+- `GET /api/v1/payments/{id}` as a different customer account → 404 (not 403); as Manager/Admin → 200.
+
+I ran all of this against a real containerized Postgres, including confirming the order actually flips to `Confirmed` immediately after a successful charge, before writing this up.
