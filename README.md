@@ -175,6 +175,11 @@ ASP.NET Core Identity manages user/role storage and password hashing; a custom J
 | POST | `/api/v1/categories` | Manager/Admin | Create a category |
 | PUT | `/api/v1/categories/{id}` | Manager/Admin | Update a category |
 | DELETE | `/api/v1/categories/{id}` | Manager/Admin | Delete a category (400 if it still has products) |
+| GET | `/api/v1/cart` | Authenticated | Current user's cart (created empty on first access) |
+| POST | `/api/v1/cart/items` | Authenticated | Add a product — increases quantity if it's already in the cart |
+| PUT | `/api/v1/cart/items/{productId}` | Authenticated | Set a line's quantity to an exact value |
+| DELETE | `/api/v1/cart/items/{productId}` | Authenticated | Remove a line |
+| DELETE | `/api/v1/cart` | Authenticated | Empty the whole cart |
 
 All `auth/*` routes are rate-limited (10 requests/minute per IP) against brute-force/credential-stuffing. Full documentation lives in Swagger (`/swagger`) as each module lands.
 
@@ -200,6 +205,9 @@ Unit tests live in `tests/EnterpriseCommerce.Tests/Unit`, integration tests in `
 - **Redis caching invalidates via a version counter, not pattern-scanning keys.** `GET /products` has many possible cache keys (one per page/search/filter/sort combination). Rather than tracking or `SCAN`-ning for every variant on invalidation — `SCAN`/`KEYS` are explicitly discouraged for production Redis because they block the server — every list-cache key embeds a version number (`products:list:v{N}:...`); a mutation just increments the version counter (`INCR`, atomic), which orphans every existing list-cache entry at once. Orphaned entries aren't explicitly deleted — they just age out via their TTL. `product:{id}` and `categories:all` don't have this problem (one key each) and are invalidated directly.
 - **Caching is best-effort, never a hard dependency.** `RedisCacheService` catches `RedisException` on every operation and treats it as a cache miss (logging a warning) rather than letting it propagate; `IConnectionMultiplexer` is configured with `AbortOnConnectFail = false` so the API starts successfully even if Redis isn't reachable yet. Verified by stopping the Redis container entirely and confirming `GET /products`/`GET /categories` still return 200 with correct data, just uncached. **Honest caveat:** connection/sync timeouts are tuned low (500ms/300ms) so a *fully down* Redis fails fast rather than blocking on the client library's 5-second default, but a request can still make 2–3 sequential cache calls (version check, get, set), so a full outage adds a few seconds of latency rather than being instant — verified at ~3.5s degraded vs. ~8.5s with default timeouts. A production system would likely add a circuit breaker (e.g. Polly) to skip cache attempts entirely for a cooldown window after repeated failures; that's more resilience engineering than this project's current scope calls for.
 - **A category rename has a bounded staleness window on already-cached individual products.** Renaming a category invalidates `categories:all` and bumps the product-*list* cache version (both show the new name immediately), but an individually-cached `product:{id}` entry (which also embeds `categoryName`) isn't hunted down and purged — it simply expires within its 5-minute TTL. Chasing perfect consistency here would mean tracking every product id per category just to invalidate on a rare operation; the bounded staleness is a deliberate, documented trade-off, not an oversight.
+- **Cart stock validation is a best-effort UX check, not a reservation.** `CartService` compares the requested quantity against `InventoryItem.QuantityOnHand - QuantityReserved` before allowing an add/update, but it doesn't call `InventoryItem.Reserve(...)` — nothing is actually held. That's deliberate: reserving stock the moment something touches a cart (which might sit abandoned for days) would tie up inventory unfairly. The real, transactional reservation happens at order creation (Phase 8), which is also where a race between two customers actually gets resolved correctly.
+- **`POST /cart/items` is additive; `PUT /cart/items/{id}` is a set.** Adding a product already in the cart increases its quantity (standard "add to cart" UX — clicking the button twice adds two, it doesn't ask "did you mean 1 or 2?"); updating the quantity field on an existing cart line replaces it outright. Both still run the same stock check against the *resulting* quantity.
+- **`CartService` reuses the exact `DbSet.Add(...)` pattern from Phase 5's EF Core lesson** when adding a brand-new `CartItem` to an already-tracked `Cart` — see `AddItemAsync`'s comment. This is precisely the scenario flagged as "will matter again for Cart" in that phase.
 - **Enums serialize as strings, globally** (`JsonStringEnumConverter` registered once in `Program.cs`), not per-DTO. `ProductDto.Status` is a typed `ProductStatus`, and Swagger's generated schema automatically shows it as a string enum with no extra configuration — this benefits every future phase with an enum (`OrderStatus`, `PaymentStatus`, `StockMovementType`) for free.
 - **Modular monolith, not microservices.** Module boundaries are enforced at the Application-service level so it can be split later if needed, but a single deployable is far easier to build, test, and reason about at this stage. See [Engineering Rules](#13-engineering-rules--non-goals).
 - **Controller-based API, not minimal APIs.** With this many endpoints/modules, controllers plus filters/attributes give clearer organization than a large `Program.cs` full of `MapGet`/`MapPost` calls.
@@ -394,3 +402,32 @@ Then, against `/swagger` or curl:
 - Stop the Redis container (`docker stop <redis-container>`) and confirm `GET /products`/`GET /categories` still return 200 with correct data — just uncached, and slower during the outage rather than erroring.
 
 I ran every one of these against real Postgres + Redis containers, including deliberately stopping Redis mid-session to confirm graceful degradation, before writing this up.
+
+### Phase 7 — Shopping Cart ✅
+
+**What was built:**
+- `ICartService`/`CartService` (Application, via `IApplicationDbContext` — same pattern as Products/Categories) with `GetCartAsync` (creates an empty cart on first access), `AddItemAsync` (additive, stock-checked), `UpdateItemQuantityAsync` (sets an exact quantity, stock-checked), `RemoveItemAsync`, `ClearCartAsync`.
+- `CartDto`/`CartItemDto` (`Application/DTOs/Cart`) and `CartMappings` — `Subtotal`/line totals computed server-side from the *current* product price (a cart line is deliberately not a price snapshot, unlike an `OrderItem` will be in Phase 8).
+- `CartController` under `/api/v1/cart`, entirely behind `[Authorize]` (no role restriction — any authenticated user has a cart), using `ICurrentUserService` from Phase 4 to resolve "whose cart" without the client ever passing a user id.
+- 17 new tests covering the spec's explicit edge cases: out-of-stock product, a second add that would push a line over available stock, invalid/zero quantity, product not in cart, and independent carts per user. 73 tests total, all passing.
+
+**Why:** Cart stock checks are deliberately non-reserving — see [Design Decisions](#12-design-decisions) for why holding stock the moment something enters a cart would be wrong, and why the actual reservation waits for order creation in Phase 8. This phase also reused the Phase 5 EF Core lesson directly (new `CartItem` added to an already-tracked `Cart` via `DbSet.Add`, not `cart.Items.Add(...)`) — exactly the scenario flagged as "will recur" back then.
+
+**What to test:**
+```bash
+dotnet build EnterpriseCommerce.slnx && dotnet test EnterpriseCommerce.slnx   # 0 errors, 73 passed
+
+docker compose up -d
+dotnet run --project src/EnterpriseCommerce.API
+```
+Then, as the seeded customer (no inventory endpoints exist yet — Phase 8 — so give a product stock directly via `psql` in the meantime, as I did for verification):
+- `GET /api/v1/cart` with no `Authorization` header → 401.
+- `POST /api/v1/cart/items` for a product with zero inventory → 400 `InsufficientStockException`.
+- `POST /api/v1/cart/items` with `quantity: 2` twice for the same product → one line, quantity 4 (additive, not duplicated).
+- A third add that would push the line's quantity past available stock → 400, and the cart is unchanged (verified — the failed add doesn't partially apply).
+- `POST` with `quantity: 0` → 400 from `[Range(1, 1000)]` validation.
+- `PUT /api/v1/cart/items/{productId}` with a new quantity → *sets* it exactly (not additive).
+- `PUT`/`DELETE` on a product not in the cart → 404.
+- `DELETE /api/v1/cart/items/{productId}` then `DELETE /api/v1/cart` → 204, cart is empty.
+
+I ran the full flow against a real containerized Postgres (Redis too, for a complete environment) before writing this up — every case above, including the "second add exceeds stock" edge case, confirmed via curl.
