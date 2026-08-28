@@ -7,24 +7,26 @@ namespace EnterpriseCommerce.API.Middleware;
 /// <summary>
 /// Maps DomainException subtypes to the correct HTTP status with a ProblemDetails body, and hides
 /// unhandled exceptions behind a generic 500 (never leaks stack traces/details to the client).
-/// This is a minimal version pulled forward because Auth's first real endpoints need it to fail
-/// cleanly; Phase 10 (Validation & global exception handling) adds FluentValidation-shaped errors
-/// and richer ProblemDetails polish on top of this.
+/// Writes via IProblemDetailsService so the traceId/extensions enrichment registered in
+/// Program.cs's AddProblemDetails(...) CustomizeProblemDetails callback is applied consistently,
+/// instead of hand-rolling the JSON here.
 /// </summary>
 public class DomainExceptionHandler : IExceptionHandler
 {
     private readonly ILogger<DomainExceptionHandler> _logger;
+    private readonly IProblemDetailsService _problemDetailsService;
 
-    public DomainExceptionHandler(ILogger<DomainExceptionHandler> logger)
+    public DomainExceptionHandler(ILogger<DomainExceptionHandler> logger, IProblemDetailsService problemDetailsService)
     {
         _logger = logger;
+        _problemDetailsService = problemDetailsService;
     }
 
     public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
     {
         var (status, title) = exception switch
         {
-            NotFoundException => (StatusCodes.Status404NotFound, "Not found"),
+            NotFoundException notFound => (StatusCodes.Status404NotFound, $"{notFound.EntityName} not found"),
             DuplicateResourceException => (StatusCodes.Status409Conflict, "Conflict"),
             InvalidCredentialsException => (StatusCodes.Status401Unauthorized, "Unauthorized"),
             DomainException => (StatusCodes.Status400BadRequest, "Bad request"),
@@ -43,17 +45,20 @@ public class DomainExceptionHandler : IExceptionHandler
                 exception.GetType().Name, httpContext.Request.Method, httpContext.Request.Path, exception.Message);
         }
 
-        var problemDetails = new ProblemDetails
-        {
-            Status = status,
-            Title = title,
-            Detail = status == StatusCodes.Status500InternalServerError
-                ? "An unexpected error occurred. Please try again later."
-                : exception.Message
-        };
-
         httpContext.Response.StatusCode = status;
-        await httpContext.Response.WriteAsJsonAsync(problemDetails, cancellationToken);
-        return true;
+
+        return await _problemDetailsService.TryWriteAsync(new ProblemDetailsContext
+        {
+            HttpContext = httpContext,
+            Exception = exception,
+            ProblemDetails = new ProblemDetails
+            {
+                Status = status,
+                Title = title,
+                Detail = status == StatusCodes.Status500InternalServerError
+                    ? "An unexpected error occurred. Please try again later."
+                    : exception.Message
+            }
+        });
     }
 }

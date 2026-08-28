@@ -1,12 +1,8 @@
-using System.ComponentModel.DataAnnotations;
-
 namespace EnterpriseCommerce.Application.DTOs.Auth;
 
+// Validated by LoginRequestValidator (Application/Validators/Auth).
 public class LoginRequest
 {
-    [Required, EmailAddress]
     public string Email { get; init; } = string.Empty;
-
-    [Required]
     public string Password { get; init; } = string.Empty;
 }

@@ -1,10 +1,12 @@
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using EnterpriseCommerce.API.Extensions;
+using EnterpriseCommerce.API.Filters;
 using EnterpriseCommerce.API.Middleware;
 using EnterpriseCommerce.Application;
 using EnterpriseCommerce.Infrastructure;
 using EnterpriseCommerce.Infrastructure.Data;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi;
@@ -18,7 +20,13 @@ builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddJwtAuthentication(builder.Configuration);
 
 builder.Services.AddExceptionHandler<DomainExceptionHandler>();
-builder.Services.AddProblemDetails();
+builder.Services.AddProblemDetails(options =>
+{
+    options.CustomizeProblemDetails = context =>
+    {
+        context.ProblemDetails.Extensions["traceId"] = context.HttpContext.TraceIdentifier;
+    };
+});
 
 builder.Services.AddCors(options =>
 {
@@ -51,8 +59,17 @@ builder.Services.AddRateLimiter(options =>
             }));
 });
 
-builder.Services.AddControllers()
+builder.Services.AddControllers(options => options.Filters.Add<ValidationFilter>())
     .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+
+// ValidationFilter owns turning invalid ModelState + FluentValidation results into the { title,
+// status, errors } response — the built-in automatic 400 short-circuit is suppressed so it doesn't
+// beat the filter to it and produce a differently-shaped body.
+builder.Services.Configure<ApiBehaviorOptions>(options =>
+{
+    options.SuppressModelStateInvalidFilter = true;
+});
+
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {
