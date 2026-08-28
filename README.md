@@ -180,8 +180,23 @@ ASP.NET Core Identity manages user/role storage and password hashing; a custom J
 | PUT | `/api/v1/cart/items/{productId}` | Authenticated | Set a line's quantity to an exact value |
 | DELETE | `/api/v1/cart/items/{productId}` | Authenticated | Remove a line |
 | DELETE | `/api/v1/cart` | Authenticated | Empty the whole cart |
+| POST | `/api/v1/orders` | Authenticated | Checks out the current cart. Accepts an `Idempotency-Key` header |
+| GET | `/api/v1/orders` | Authenticated | The caller's own orders — `page`, `pageSize`, `status` |
+| GET | `/api/v1/orders/{id}` | Authenticated | A single order (own orders only, unless Manager/Admin) |
+| POST | `/api/v1/orders/{id}/cancel` | Authenticated | Cancel (own orders only, unless Manager/Admin; blocked once Shipped) |
+| POST | `/api/v1/orders/{id}/confirm` | Manager/Admin | Pending → Confirmed |
+| POST | `/api/v1/orders/{id}/process` | Manager/Admin | Confirmed → Processing |
+| POST | `/api/v1/orders/{id}/ship` | Manager/Admin | Processing → Shipped; converts the reservation into an actual stock decrement |
+| POST | `/api/v1/orders/{id}/deliver` | Manager/Admin | Shipped → Delivered |
+| GET | `/api/v1/warehouses` | Manager/Admin | List warehouses |
+| POST | `/api/v1/warehouses` | Manager/Admin | Create a warehouse |
+| GET | `/api/v1/inventory` | Manager/Admin | Paginated list of every product×warehouse stock record |
+| GET | `/api/v1/inventory/{productId}` | Manager/Admin | A product's stock across every warehouse |
+| POST | `/api/v1/inventory/adjust` | Manager/Admin | Manual correction (stock take, damage, etc.) — creates the InventoryItem if it doesn't exist yet |
+| POST | `/api/v1/inventory/transfer` | Manager/Admin | Move stock between two warehouses |
+| GET | `/api/v1/inventory/movements` | Manager/Admin | Paginated movement history — `productId`, `warehouseId` filters |
 
-All `auth/*` routes are rate-limited (10 requests/minute per IP) against brute-force/credential-stuffing. Full documentation lives in Swagger (`/swagger`) as each module lands.
+All `auth/*` routes are rate-limited (10 requests/minute per IP) against brute-force/credential-stuffing. `warehouses`/`inventory/*` aren't in the original endpoint list but are necessary for it to be usable at all — see [Design Decisions](#12-design-decisions). Full documentation lives in Swagger (`/swagger`) as each module lands.
 
 ## 10. Testing
 
@@ -190,6 +205,8 @@ dotnet test
 ```
 
 Unit tests live in `tests/EnterpriseCommerce.Tests/Unit`, integration tests in `tests/EnterpriseCommerce.Tests/Integration`. Details on what's covered land in Phase 13.
+
+Application-layer service tests (`Unit/Application`) run against a real SQLite in-memory database (`TestDbContextFactory`), not EF Core's own InMemory provider — see [Design Decisions](#12-design-decisions) for why (Complex Types, transactions, and FK enforcement all need a real relational database to test correctly, and one genuinely useful bug was only caught because of that switch). No Docker/Postgres needed for these — they run in milliseconds.
 
 ## 11. CI/CD
 
@@ -208,6 +225,16 @@ Unit tests live in `tests/EnterpriseCommerce.Tests/Unit`, integration tests in `
 - **Cart stock validation is a best-effort UX check, not a reservation.** `CartService` compares the requested quantity against `InventoryItem.QuantityOnHand - QuantityReserved` before allowing an add/update, but it doesn't call `InventoryItem.Reserve(...)` — nothing is actually held. That's deliberate: reserving stock the moment something touches a cart (which might sit abandoned for days) would tie up inventory unfairly. The real, transactional reservation happens at order creation (Phase 8), which is also where a race between two customers actually gets resolved correctly.
 - **`POST /cart/items` is additive; `PUT /cart/items/{id}` is a set.** Adding a product already in the cart increases its quantity (standard "add to cart" UX — clicking the button twice adds two, it doesn't ask "did you mean 1 or 2?"); updating the quantity field on an existing cart line replaces it outright. Both still run the same stock check against the *resulting* quantity.
 - **`CartService` reuses the exact `DbSet.Add(...)` pattern from Phase 5's EF Core lesson** when adding a brand-new `CartItem` to an already-tracked `Cart` — see `AddItemAsync`'s comment. This is precisely the scenario flagged as "will matter again for Cart" in that phase.
+- **An order checks out the current cart — it isn't built from arbitrary line items in the request body.** `POST /orders` takes only a shipping address; items, quantities, and prices all come from the user's existing cart and current `Product.Price`. This is what makes "never trust client-supplied prices" automatic rather than something to remember to check, and it's why Cart (Phase 7) exists before Orders.
+- **Idempotency via a client-supplied `Idempotency-Key` header, not a body field** — matching the spec's own example. `Order.IdempotencyKey` (added in Phase 3, unused until now) has a unique filtered index, and `OrderService.CreateOrderAsync` checks it first: a request replayed with the same key returns the order that was already created for the first one, verified end-to-end (same order id, exactly one row, no double-charge risk) rather than erroring or creating a duplicate.
+- **`OrderService.CreateOrderAsync` wraps stock reservation + order insert + cart clearing in an explicit `IDbContextTransaction`** (`IApplicationDbContext.BeginTransactionAsync`), even though a single `SaveChangesAsync()` call is already atomic on its own — the spec explicitly calls out "order creation must use a database transaction" as something to demonstrate, and the explicit boundary is honest about what has to succeed or fail together across the whole checkout, not just the final write.
+- **Each order line reserves from a single warehouse — whichever has the most available stock — rather than splitting across warehouses.** `OrderItem.InventoryItemId` records exactly which `InventoryItem` a line reserved from, which is what makes cancellation able to release the *exact* reservation it made. Splitting a line across multiple warehouses would mean tracking multiple partial reservations per line for the same correctness, for a real but comparatively rare benefit (fulfilling an order that no single warehouse could cover alone); this project takes the simpler, more auditable trade-off.
+- **Cancellation is a stricter service-level policy than what `Order.Cancel()` itself enforces.** The domain method only blocks `Delivered` (see Phase 2); `OrderService.CancelOrderAsync` additionally blocks `Shipped`, because by then the reservation has already been converted into a real stock decrement (via `Fulfill`, at the `Ship` transition) — cancelling cleanly at that point isn't possible without a proper return/refund flow, which is out of scope here. This is intentional layering: the domain entity enforces the outer bound that's always true; the service adds a tighter business rule on top.
+- **`Ship()` is the one lifecycle transition with a real stock consequence**: it calls `InventoryItem.Fulfill()` for every line, converting the reservation into a permanent decrement. `Confirm`/`StartProcessing`/`Deliver` are pure status markers with no stock impact. Since Payments don't exist yet (Phase 9), `Confirm` is currently a manual Manager/Admin action rather than something triggered by a successful payment — it'll likely become payment-driven once that module lands.
+- **`warehouses`/`inventory/*` endpoints exist even though they're not in the spec's literal endpoint list**, same reasoning as the order lifecycle action endpoints below: without them there's no way to create a warehouse or put stock into the system at all, making the rest of the Inventory module inert. Kept deliberately minimal (list + create for warehouses; no update/delete) rather than full CRUD, since nothing else calls for more.
+- **`POST /orders/{id}/{confirm,process,ship,deliver}` also aren't in the spec's literal endpoint list** (only `/cancel` is) — but the order lifecycle (`Pending → Confirmed → Processing → Shipped → Delivered`) is explicitly required, and the `Order` entity's state machine from Phase 2 would otherwise be unreachable from the API. Matches the one action-endpoint pattern the spec does show (`POST /orders/{id}/cancel`), gated behind `ManagerOrAdmin` since customers shouldn't be able to mark their own order shipped.
+- **A real, latent EF Core bug surfaced building this phase, worth remembering for anything else that creates child records from inside a domain method:** `InventoryItem.Fulfill/Adjust/TransferOut/TransferIn/Receive` each create an `InventoryMovement` via `Movements.Add(...)` internally — exactly the same "client-generated Guid key on an already-tracked parent" gotcha from Phase 5 (`ProductService`), just triggered from *inside* a domain entity instead of a service. The fix follows the same shape: these methods now *return* the `InventoryMovement` they create, and every caller (`InventoryService`, `OrderService`) explicitly does `_db.InventoryMovements.Add(returnedMovement)` rather than relying on the collection add alone. This one would have broken in production against real Postgres too — it's not a SQLite artifact — and testing caught it before manual verification did.
+- **Tests moved from EF Core's own InMemory provider to SQLite in-memory mode.** Building this phase's tests, InMemory turned out unable to even materialize an `Order` (its `ShippingAddress` Complex Type crashes InMemory's query shaper) and silently skips real transactions and foreign-key enforcement — the last of which had been quietly letting `Cart`/`Order` tests reference nonexistent users. SQLite is a real relational database, so Complex Types, transactions, and FK constraints all behave correctly; it needed its own small set of provider-conditional accommodations in return (see `AppDbContext.OnModelCreating`): the Postgres-only `xmin` concurrency columns are unmapped rather than reconfigured under non-Postgres providers, and `DateTimeOffset` columns get a lossless `DateTime` conversion (every timestamp here is created via `.UtcNow`, so nothing is lost) because SQLite's provider won't translate `ORDER BY` on `DateTimeOffset` at all. None of this affects Postgres — verified by running every scenario below against a real containerized instance regardless.
 - **Enums serialize as strings, globally** (`JsonStringEnumConverter` registered once in `Program.cs`), not per-DTO. `ProductDto.Status` is a typed `ProductStatus`, and Swagger's generated schema automatically shows it as a string enum with no extra configuration — this benefits every future phase with an enum (`OrderStatus`, `PaymentStatus`, `StockMovementType`) for free.
 - **Modular monolith, not microservices.** Module boundaries are enforced at the Application-service level so it can be split later if needed, but a single deployable is far easier to build, test, and reason about at this stage. See [Engineering Rules](#13-engineering-rules--non-goals).
 - **Controller-based API, not minimal APIs.** With this many endpoints/modules, controllers plus filters/attributes give clearer organization than a large `Program.cs` full of `MapGet`/`MapPost` calls.
@@ -431,3 +458,36 @@ Then, as the seeded customer (no inventory endpoints exist yet — Phase 8 — s
 - `DELETE /api/v1/cart/items/{productId}` then `DELETE /api/v1/cart` → 204, cart is empty.
 
 I ran the full flow against a real containerized Postgres (Redis too, for a complete environment) before writing this up — every case above, including the "second add exceeds stock" edge case, confirmed via curl.
+
+### Phase 8 — Orders and Inventory ✅
+
+The biggest phase so far — full inventory management plus orders with real transactional stock reservation.
+
+**What was built:**
+- **Inventory**: `IWarehouseService`/`IInventoryService` (Application, `IApplicationDbContext`) covering warehouse create/list, stock adjustment (`InventoryItem.Adjust`, creating the `InventoryItem` on first use), warehouse-to-warehouse transfer (`TransferOut`/`TransferIn`, correlated by a `transferGroupId`), and paginated movement history with `productId`/`warehouseId` filters. `WarehousesController`/`InventoryController`, both `ManagerOrAdmin`-only.
+- **Orders**: `IOrderService`/`OrderService` covering checkout (`CreateOrderAsync`, inside an explicit transaction), listing/fetching with ownership enforcement, cancellation with stock release, and the full `Confirm → Process → Ship → Deliver` lifecycle — all built on the `Order`/`InventoryItem` guarded state-machine methods from Phase 2. `OrdersController` at `/api/v1/orders`.
+- **Schema**: one new migration adding `OrderItem.InventoryItemId` (nullable FK to `InventoryItem`) — the piece that makes "release exactly what this order reserved" possible on cancellation.
+- **Idempotency**: `Idempotency-Key` header support on `POST /orders`, verified end-to-end — a replayed request returns the original order rather than creating a second one.
+- 21 new tests (`OrderServiceTests`) covering the spec's explicit edge cases — insufficient stock, discontinued product, duplicate order request, non-existent product, ownership isolation, cancelled/delivered/shipped-order rules — plus the full lifecycle proving stock is actually decremented (not just released) on shipment. 87 tests total, all passing.
+- Test infrastructure switched from EF Core's InMemory provider to SQLite in-memory mode, and in the process of getting that working, this phase caught and fixed a real latent bug in `InventoryItem`'s movement-recording that would have broken in production too — see [Design Decisions](#12-design-decisions) for the full account of both.
+
+**Why:** This phase has more consequential design decisions than any before it — single-warehouse-per-line reservation (and why `OrderItem.InventoryItemId` exists because of it), the stricter-than-the-domain-entity service-level cancellation policy, why `Ship` is the one lifecycle step with a real stock consequence, and why `warehouses`/`inventory/*`/the four lifecycle action endpoints exist despite not being in the spec's literal endpoint list. All covered in [Design Decisions](#12-design-decisions) — worth reading in full for this phase.
+
+**What to test:**
+```bash
+dotnet build EnterpriseCommerce.slnx && dotnet test EnterpriseCommerce.slnx   # 0 errors, 87 passed
+
+docker compose up -d
+dotnet run --project src/EnterpriseCommerce.API
+```
+Then, as Admin/Manager and the seeded customer:
+- Create a warehouse, a category, a product, then `POST /inventory/adjust` to give it stock — confirms up in `GET /inventory/{productId}` and `GET /inventory/movements`.
+- Add the product to the customer's cart, `POST /orders` with an `Idempotency-Key` header → 201, cart is now empty, `GET /inventory/{productId}` shows the quantity reserved (not yet decremented from on-hand).
+- Repeat the exact same `POST /orders` request with the same `Idempotency-Key` → same order id back, still only one order total.
+- `POST /orders/{id}/confirm` → `/process` → `/ship` (Manager/Admin only — customer gets 403) → inventory now shows on-hand actually decremented and reserved back to zero.
+- `POST /orders/{id}/cancel` on that same (now Shipped) order → 400, shipped orders can't be cancelled.
+- A fresh order, cancelled while still Pending → 200, and the reservation is released (available stock goes back up).
+- A different customer account fetching someone else's order → 404 (not 403); a Manager/Admin fetching it → 200.
+- `POST /inventory/transfer` between two warehouses → stock moves atomically; `GET /inventory/{productId}` shows both warehouses' updated quantities.
+
+I ran every one of these against a real containerized Postgres — including the `Ship` step specifically, since that's the exact flow where the `InventoryMovement` tracking bug lived, to confirm the fix holds outside of SQLite too.

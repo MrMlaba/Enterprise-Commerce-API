@@ -344,6 +344,9 @@ namespace EnterpriseCommerce.Infrastructure.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("InventoryItemId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("OrderId")
                         .HasColumnType("uuid");
 
@@ -371,6 +374,8 @@ namespace EnterpriseCommerce.Infrastructure.Data.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("InventoryItemId");
 
                     b.HasIndex("OrderId");
 
@@ -881,6 +886,11 @@ namespace EnterpriseCommerce.Infrastructure.Data.Migrations
 
             modelBuilder.Entity("EnterpriseCommerce.Domain.Entities.OrderItem", b =>
                 {
+                    b.HasOne("EnterpriseCommerce.Domain.Entities.InventoryItem", "InventoryItem")
+                        .WithMany()
+                        .HasForeignKey("InventoryItemId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("EnterpriseCommerce.Domain.Entities.Order", "Order")
                         .WithMany("Items")
                         .HasForeignKey("OrderId")
@@ -892,6 +902,8 @@ namespace EnterpriseCommerce.Infrastructure.Data.Migrations
                         .HasForeignKey("ProductId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.Navigation("InventoryItem");
 
                     b.Navigation("Order");
 

@@ -23,5 +23,10 @@ public class OrderItemConfiguration : IEntityTypeConfiguration<OrderItem>
             .WithMany(p => p.OrderItems)
             .HasForeignKey(oi => oi.ProductId)
             .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(oi => oi.InventoryItem)
+            .WithMany()
+            .HasForeignKey(oi => oi.InventoryItemId)
+            .OnDelete(DeleteBehavior.Restrict);
     }
 }

@@ -17,6 +17,7 @@ public class CartServiceTests : IDisposable
     public CartServiceTests()
     {
         _sut = new CartService(_db);
+        TestDbContextFactory.AddTestUser(_db, _userId);
         _db.Categories.Add(_category);
         _db.SaveChanges();
     }
@@ -224,6 +225,7 @@ public class CartServiceTests : IDisposable
     {
         var product = AddProduct();
         var otherUserId = Guid.NewGuid();
+        TestDbContextFactory.AddTestUser(_db, otherUserId);
 
         await _sut.AddItemAsync(_userId, new AddCartItemRequest { ProductId = product.Id, Quantity = 1 });
         var otherCart = await _sut.GetCartAsync(otherUserId);

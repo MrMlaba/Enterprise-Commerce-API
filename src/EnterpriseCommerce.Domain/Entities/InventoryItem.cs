@@ -25,8 +25,12 @@ public class InventoryItem : BaseEntity
 
     public ICollection<InventoryMovement> Movements { get; set; } = new List<InventoryMovement>();
 
-    /// <summary>Increases on-hand stock from a purchase order or a customer return.</summary>
-    public void Receive(int quantity, StockMovementType type, string? reason = null, Guid? performedByUserId = null)
+    /// <summary>
+    /// Increases on-hand stock from a purchase order or a customer return. Returns the created
+    /// movement so the caller can track it explicitly (see the note on RecordMovement) — every
+    /// stock-mutating method below does the same.
+    /// </summary>
+    public InventoryMovement Receive(int quantity, StockMovementType type, string? reason = null, Guid? performedByUserId = null)
     {
         if (quantity <= 0)
             throw new InvalidQuantityException("Received quantity must be greater than zero.");
@@ -34,10 +38,10 @@ public class InventoryItem : BaseEntity
             throw new InvalidQuantityException($"'{type}' cannot be used to increase stock via Receive.");
 
         QuantityOnHand += quantity;
-        RecordMovement(type, quantity, reason, performedByUserId, relatedOrderId: null);
+        return RecordMovement(type, quantity, reason, performedByUserId, relatedOrderId: null);
     }
 
-    /// <summary>Reserves available stock for a pending order without moving on-hand stock yet.</summary>
+    /// <summary>Reserves available stock for a pending order without moving on-hand stock yet. No movement is recorded — a reservation isn't a physical stock change.</summary>
     public void Reserve(int quantity)
     {
         if (quantity <= 0)
@@ -60,7 +64,7 @@ public class InventoryItem : BaseEntity
     }
 
     /// <summary>Converts a reservation into a completed sale, removing the stock from both on-hand and reserved.</summary>
-    public void Fulfill(int quantity, Guid? relatedOrderId = null, Guid? performedByUserId = null)
+    public InventoryMovement Fulfill(int quantity, Guid? relatedOrderId = null, Guid? performedByUserId = null)
     {
         if (quantity <= 0)
             throw new InvalidQuantityException("Fulfilled quantity must be greater than zero.");
@@ -69,11 +73,11 @@ public class InventoryItem : BaseEntity
 
         QuantityReserved -= quantity;
         QuantityOnHand -= quantity;
-        RecordMovement(StockMovementType.Sale, -quantity, "Order fulfilled", performedByUserId, relatedOrderId);
+        return RecordMovement(StockMovementType.Sale, -quantity, "Order fulfilled", performedByUserId, relatedOrderId);
     }
 
     /// <summary>Manual correction such as a stock take or damage write-off. Quantity change may be positive or negative.</summary>
-    public void Adjust(int quantityChange, string reason, Guid? performedByUserId = null)
+    public InventoryMovement Adjust(int quantityChange, string reason, Guid? performedByUserId = null)
     {
         if (quantityChange == 0)
             throw new InvalidQuantityException("Adjustment quantity change cannot be zero.");
@@ -81,11 +85,11 @@ public class InventoryItem : BaseEntity
             throw new InvalidQuantityException("Adjustment would leave fewer units on hand than are currently reserved.");
 
         QuantityOnHand += quantityChange;
-        RecordMovement(StockMovementType.Adjustment, quantityChange, reason, performedByUserId, relatedOrderId: null);
+        return RecordMovement(StockMovementType.Adjustment, quantityChange, reason, performedByUserId, relatedOrderId: null);
     }
 
     /// <summary>Removes stock as the outbound half of a warehouse-to-warehouse transfer.</summary>
-    public void TransferOut(int quantity, Guid transferGroupId, Guid? performedByUserId = null)
+    public InventoryMovement TransferOut(int quantity, Guid transferGroupId, Guid? performedByUserId = null)
     {
         if (quantity <= 0)
             throw new InvalidQuantityException("Transferred quantity must be greater than zero.");
@@ -93,20 +97,30 @@ public class InventoryItem : BaseEntity
             throw new InsufficientStockException(ProductId.ToString(), quantity, QuantityAvailable);
 
         QuantityOnHand -= quantity;
-        RecordMovement(StockMovementType.Transfer, -quantity, "Warehouse transfer (out)", performedByUserId, relatedOrderId: null, transferGroupId);
+        return RecordMovement(StockMovementType.Transfer, -quantity, "Warehouse transfer (out)", performedByUserId, relatedOrderId: null, transferGroupId);
     }
 
     /// <summary>Adds stock as the inbound half of a warehouse-to-warehouse transfer.</summary>
-    public void TransferIn(int quantity, Guid transferGroupId, Guid? performedByUserId = null)
+    public InventoryMovement TransferIn(int quantity, Guid transferGroupId, Guid? performedByUserId = null)
     {
         if (quantity <= 0)
             throw new InvalidQuantityException("Transferred quantity must be greater than zero.");
 
         QuantityOnHand += quantity;
-        RecordMovement(StockMovementType.Transfer, quantity, "Warehouse transfer (in)", performedByUserId, relatedOrderId: null, transferGroupId);
+        return RecordMovement(StockMovementType.Transfer, quantity, "Warehouse transfer (in)", performedByUserId, relatedOrderId: null, transferGroupId);
     }
 
-    private void RecordMovement(
+    /// <summary>
+    /// Appends to Movements (so the in-memory aggregate is always consistent for anyone inspecting it
+    /// immediately afterward) and also returns the created movement, because appending alone isn't
+    /// enough for EF Core to track it correctly: our entities client-generate their Guid Id in a
+    /// property initializer, so when this InventoryItem is already tracked (the normal case — it's
+    /// always fetched before being mutated), a new child reaching it only through navigation fixup gets
+    /// its non-default key misread as an existing row and marked Modified instead of Added. Callers
+    /// (Application-layer services) must explicitly add the returned movement to the DbSet themselves —
+    /// see ProductService.UpdateAsync's note from Phase 5 for the first time this came up.
+    /// </summary>
+    private InventoryMovement RecordMovement(
         StockMovementType type,
         int quantityChange,
         string? reason,
@@ -114,7 +128,7 @@ public class InventoryItem : BaseEntity
         Guid? relatedOrderId,
         Guid? transferGroupId = null)
     {
-        Movements.Add(new InventoryMovement
+        var movement = new InventoryMovement
         {
             InventoryItemId = Id,
             Type = type,
@@ -123,6 +137,8 @@ public class InventoryItem : BaseEntity
             PerformedByUserId = performedByUserId,
             RelatedOrderId = relatedOrderId,
             TransferGroupId = transferGroupId
-        });
+        };
+        Movements.Add(movement);
+        return movement;
     }
 }

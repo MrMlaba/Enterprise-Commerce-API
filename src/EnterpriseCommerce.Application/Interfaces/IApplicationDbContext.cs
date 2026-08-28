@@ -1,5 +1,6 @@
 using EnterpriseCommerce.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace EnterpriseCommerce.Application.Interfaces;
 
@@ -28,4 +29,12 @@ public interface IApplicationDbContext
     DbSet<AuditLog> AuditLogs { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Explicit transaction support for multi-step writes that must succeed or fail together — order
+    /// creation (reserve stock across several products + insert the order + clear the cart) is the
+    /// motivating case. A single SaveChangesAsync() call is already atomic on its own, but order
+    /// creation's flow benefits from an explicit boundary around the whole operation.
+    /// </summary>
+    Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default);
 }
