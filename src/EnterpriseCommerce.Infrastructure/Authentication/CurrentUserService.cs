@@ -33,4 +33,6 @@ public class CurrentUserService : ICurrentUserService
         User?.FindAll(ClaimTypes.Role).Select(c => c.Value).ToArray() ?? [];
 
     public bool IsInRole(string role) => User?.IsInRole(role) ?? false;
+
+    public string? IpAddress => _httpContextAccessor.HttpContext?.Connection.RemoteIpAddress?.ToString();
 }

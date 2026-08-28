@@ -2,6 +2,7 @@ using EnterpriseCommerce.Application.Interfaces;
 using EnterpriseCommerce.Infrastructure.Authentication;
 using EnterpriseCommerce.Infrastructure.Caching;
 using EnterpriseCommerce.Infrastructure.Data;
+using EnterpriseCommerce.Infrastructure.Data.Interceptors;
 using EnterpriseCommerce.Infrastructure.ExternalServices;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -20,7 +21,15 @@ public static class DependencyInjection
                 "Connection string 'DefaultConnection' is not configured. Set it via appsettings, " +
                 "or the ConnectionStrings__DefaultConnection environment variable.");
 
-        services.AddDbContext<AppDbContext>(options => options.UseNpgsql(connectionString));
+        services.AddHttpContextAccessor();
+        services.AddScoped<ICurrentUserService, CurrentUserService>();
+
+        // Scoped (not the AddDbContext<T>(Action<DbContextOptionsBuilder>) overload) so the
+        // interceptor can be resolved from the same scope's ICurrentUserService — the DbContext
+        // options factory below receives that scope's IServiceProvider precisely to make this work.
+        services.AddScoped<AuditingSaveChangesInterceptor>();
+        services.AddDbContext<AppDbContext>((sp, options) =>
+            options.UseNpgsql(connectionString).AddInterceptors(sp.GetRequiredService<AuditingSaveChangesInterceptor>()));
         services.AddScoped<IApplicationDbContext>(sp => sp.GetRequiredService<AppDbContext>());
 
         services.AddIdentity<ApplicationUser, ApplicationRole>(options =>
@@ -38,8 +47,6 @@ public static class DependencyInjection
 
         services.Configure<JwtOptions>(configuration.GetSection(JwtOptions.SectionName));
 
-        services.AddHttpContextAccessor();
-        services.AddScoped<ICurrentUserService, CurrentUserService>();
         services.AddScoped<IJwtTokenService, JwtTokenService>();
         services.AddScoped<IAuthService, AuthService>();
 

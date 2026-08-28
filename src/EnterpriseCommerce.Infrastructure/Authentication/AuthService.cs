@@ -16,6 +16,7 @@ public class AuthService : IAuthService
     private readonly SignInManager<ApplicationUser> _signInManager;
     private readonly AppDbContext _dbContext;
     private readonly IJwtTokenService _tokenService;
+    private readonly IAuditService _auditService;
     private readonly ILogger<AuthService> _logger;
 
     public AuthService(
@@ -23,12 +24,14 @@ public class AuthService : IAuthService
         SignInManager<ApplicationUser> signInManager,
         AppDbContext dbContext,
         IJwtTokenService tokenService,
+        IAuditService auditService,
         ILogger<AuthService> logger)
     {
         _userManager = userManager;
         _signInManager = signInManager;
         _dbContext = dbContext;
         _tokenService = tokenService;
+        _auditService = auditService;
         _logger = logger;
     }
 
@@ -53,6 +56,11 @@ public class AuthService : IAuthService
         await _userManager.AddToRoleAsync(user, Roles.Customer);
         _logger.LogInformation("New user registered: {Email}", user.Email);
 
+        await _auditService.LogAsync(
+            "Register", "User", user.Id.ToString(),
+            newValues: new { user.Email, user.FirstName, user.LastName },
+            userId: user.Id, userName: user.Email, cancellationToken: cancellationToken);
+
         return await IssueTokensAsync(user, ipAddress: null, cancellationToken);
     }
 
@@ -62,6 +70,10 @@ public class AuthService : IAuthService
         if (user is null)
         {
             _logger.LogWarning("Login failed: no account for {Email}", request.Email);
+            await _auditService.LogAsync(
+                "LoginFailed", "User", request.Email,
+                newValues: new { Reason = "No account with this email" },
+                userName: request.Email, cancellationToken: cancellationToken);
             throw new InvalidCredentialsException("Invalid email or password.");
         }
 
@@ -70,6 +82,10 @@ public class AuthService : IAuthService
         {
             _logger.LogWarning(
                 "Login failed for {Email}: {Reason}", request.Email, result.IsLockedOut ? "locked out" : "invalid password");
+            await _auditService.LogAsync(
+                "LoginFailed", "User", user.Id.ToString(),
+                newValues: new { Reason = result.IsLockedOut ? "Locked out" : "Invalid password" },
+                userId: user.Id, userName: user.Email, cancellationToken: cancellationToken);
             throw new InvalidCredentialsException(
                 result.IsLockedOut
                     ? "Account is temporarily locked due to repeated failed login attempts."
@@ -77,6 +93,9 @@ public class AuthService : IAuthService
         }
 
         _logger.LogInformation("User {Email} logged in", user.Email);
+        await _auditService.LogAsync(
+            "Login", "User", user.Id.ToString(), userId: user.Id, userName: user.Email, cancellationToken: cancellationToken);
+
         return await IssueTokensAsync(user, ipAddress, cancellationToken);
     }
 

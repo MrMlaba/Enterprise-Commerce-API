@@ -8,4 +8,7 @@ public interface ICurrentUserService
     bool IsAuthenticated { get; }
     IReadOnlyCollection<string> Roles { get; }
     bool IsInRole(string role);
+
+    /// <summary>The caller's remote IP, from the current HTTP connection. Available even for anonymous requests (login/register) — unlike UserId/Email, it doesn't depend on being authenticated.</summary>
+    string? IpAddress { get; }
 }
