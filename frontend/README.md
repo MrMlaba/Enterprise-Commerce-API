@@ -55,8 +55,17 @@ Dockerized stack, for instance.
   `SUPPORTED_CURRENCIES`, mirroring the backend's `Domain.Constants.Currencies` allowlist); `New
   Product` exposes a currency picker, and prices format with the right symbol/decimal places via
   `Intl.NumberFormat` (`src/lib/format.ts`) wherever they're shown. There's no conversion between
-  currencies anywhere in the app — a cart may only ever hold items priced in one currency, and
-  trying to add a second currency's product is rejected with the backend's exact error message.
+  currencies anywhere in the *transaction* — a cart may only ever hold items priced in one currency,
+  and trying to add a second currency's product is rejected with the backend's exact error message.
+- **Display-currency switcher** — a currency picker in the nav (`src/lib/displayCurrency.tsx`, a
+  per-viewer preference kept in `localStorage`, not synced to the backend) lets you browse every
+  product converted into one currency of your choice, using a small static rate table
+  (`src/lib/currency.ts`). This is *display only*: the `<Price>` component (`src/components/Price.tsx`)
+  always shows the converted amount, but appends "(≈, priced in USD)" whenever the displayed
+  currency differs from the product's real one, so it's never mistaken for "you'll be charged in
+  this currency" — checkout still happens in the product's actual currency, same as always. See
+  Design Decisions in the repository root README for why this stopped at display-only rather than
+  letting a customer actually check out in a converted amount.
 
 ## Known simplifications
 
@@ -73,6 +82,7 @@ This is a demo client, not a production frontend — a few things are deliberate
   `AuditLog` snapshots one for its own purposes — both real options, just not built yet.
 - **No image upload** — `CreateProductRequest.images` is always sent empty. The backend supports
   product images (`ProductImageRequest`), this client just doesn't have a UI for adding any yet.
+- **Display-currency conversion rates are a small static table, not live market rates.** `src/lib/currency.ts` says so directly in a comment. A real version would pull from a live FX API on a schedule; this is enough to demonstrate the interaction without pretending to be a trading desk.
 
 ## A real bug this project caught
 
@@ -100,6 +110,12 @@ src/
                       see src/EnterpriseCommerce.Application/DTOs on the backend)
   lib/api.ts          Typed fetch client — attaches the bearer token, maps ProblemDetails errors
   lib/auth.tsx         AuthContext/useAuth — login/register/logout, role checks
-  components/          Layout (nav shell), ProtectedRoute, and small shared UI pieces
+  lib/displayCurrency.tsx  DisplayCurrencyProvider/useDisplayCurrency — the viewer's chosen browsing
+                            currency, persisted to localStorage
+  lib/currency.ts      Static illustrative exchange-rate table + convertPrice()
+  lib/format.ts         formatPrice() — Intl.NumberFormat wrapper
+  components/          Layout (nav shell, incl. the currency switcher), ProtectedRoute, Price
+                        (converted-amount display with an honest "priced in X" annotation), and
+                        other small shared UI pieces
   pages/                One file per route
 ```

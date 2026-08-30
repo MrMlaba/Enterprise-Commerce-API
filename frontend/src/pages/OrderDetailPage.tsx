@@ -3,10 +3,10 @@ import { useParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
 import { useAuth } from '../lib/auth'
-import { formatPrice } from '../lib/format'
 import type { OrderDto, OrderStatus } from '../types/api'
 import StatusBadge from '../components/StatusBadge'
 import ErrorMessage from '../components/ErrorMessage'
+import Price from '../components/Price'
 
 const NEXT_LIFECYCLE_ACTION: Partial<Record<OrderStatus, { label: string; action: string }>> = {
   Pending: { label: 'Confirm order', action: 'confirm' },
@@ -75,19 +75,23 @@ export default function OrderDetailPage() {
             <li key={item.productId} className="flex items-center justify-between py-2 text-sm">
               <div>
                 <p className="text-slate-900">{item.productName}</p>
-                <p className="text-xs text-slate-400">SKU {item.sku} · {item.quantity} × {formatPrice(item.unitPrice, order.currency)}</p>
+                <p className="text-xs text-slate-400">
+                  SKU {item.sku} · {item.quantity} × <Price amount={item.unitPrice} currency={order.currency} />
+                </p>
               </div>
-              <span className="font-medium text-slate-900">{formatPrice(item.lineTotal, order.currency)}</span>
+              <span className="font-medium text-slate-900">
+                <Price amount={item.lineTotal} currency={order.currency} />
+              </span>
             </li>
           ))}
         </ul>
         <div className="mt-3 flex justify-between border-t border-slate-200 pt-3 text-sm">
           <span className="text-slate-500">Subtotal</span>
-          <span>{formatPrice(order.subtotal, order.currency)}</span>
+          <span><Price amount={order.subtotal} currency={order.currency} /></span>
         </div>
         <div className="flex justify-between text-base font-semibold text-slate-900">
           <span>Total</span>
-          <span>{formatPrice(order.total, order.currency)}</span>
+          <span><Price amount={order.total} currency={order.currency} /></span>
         </div>
       </div>
 

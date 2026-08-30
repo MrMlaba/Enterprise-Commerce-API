@@ -2,9 +2,9 @@ import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
-import { formatPrice } from '../lib/format'
 import type { AddressRequest, CartDto, OrderDto } from '../types/api'
 import ErrorMessage from '../components/ErrorMessage'
+import Price from '../components/Price'
 
 const EMPTY_ADDRESS: AddressRequest = { street: '', city: '', state: '', postalCode: '', country: '' }
 
@@ -67,7 +67,9 @@ export default function CartPage() {
               <li key={item.productId} className="flex items-center justify-between gap-4 px-4 py-3">
                 <div>
                   <p className="font-medium text-slate-900">{item.productName}</p>
-                  <p className="text-xs text-slate-400">SKU {item.sku} · {formatPrice(item.unitPrice, item.currency)} each</p>
+                  <p className="text-xs text-slate-400">
+                    SKU {item.sku} · <Price amount={item.unitPrice} currency={item.currency} /> each
+                  </p>
                 </div>
                 <div className="flex items-center gap-3">
                   <input
@@ -81,7 +83,9 @@ export default function CartPage() {
                     }}
                     className="w-16 rounded-md border border-slate-300 px-2 py-1 text-sm"
                   />
-                  <span className="w-20 text-right text-sm font-medium text-slate-900">{formatPrice(item.lineTotal, item.currency)}</span>
+                  <span className="text-right text-sm font-medium text-slate-900">
+                    <Price amount={item.lineTotal} currency={item.currency} />
+                  </span>
                   <button
                     onClick={() => removeItem.mutate(item.productId)}
                     className="text-sm text-red-600 hover:underline"
@@ -95,7 +99,9 @@ export default function CartPage() {
 
           <div className="mt-4 flex items-center justify-between border-t border-slate-200 pt-4">
             <span className="text-sm text-slate-500">{cart.totalItems} item(s)</span>
-            <span className="text-lg font-semibold text-slate-900">Subtotal: {formatPrice(cart.subtotal, cart.items[0].currency)}</span>
+            <span className="text-lg font-semibold text-slate-900">
+              Subtotal: <Price amount={cart.subtotal} currency={cart.items[0].currency} />
+            </span>
           </div>
 
           {!showCheckout ? (

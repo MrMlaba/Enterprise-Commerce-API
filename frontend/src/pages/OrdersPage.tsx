@@ -2,12 +2,12 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../lib/api'
-import { formatPrice } from '../lib/format'
 import { useAuth } from '../lib/auth'
 import type { OrderDto, OrderStatus, PagedResult } from '../types/api'
 import StatusBadge from '../components/StatusBadge'
 import Pagination from '../components/Pagination'
 import ErrorMessage from '../components/ErrorMessage'
+import Price from '../components/Price'
 
 const ALL_STATUSES: OrderStatus[] = ['Pending', 'Confirmed', 'Processing', 'Shipped', 'Delivered', 'Cancelled', 'Refunded']
 
@@ -112,7 +112,9 @@ export default function OrdersPage() {
                 </p>
               </div>
               <div className="flex items-center gap-4">
-                <span className="font-medium text-slate-900">{formatPrice(order.total, order.currency)}</span>
+                <span className="font-medium text-slate-900">
+                  <Price amount={order.total} currency={order.currency} />
+                </span>
                 <StatusBadge status={order.status} />
               </div>
             </Link>

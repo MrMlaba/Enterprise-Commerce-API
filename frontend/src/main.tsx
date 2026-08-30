@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import './index.css'
 import App from './App.tsx'
 import { AuthProvider } from './lib/auth.tsx'
+import { DisplayCurrencyProvider } from './lib/displayCurrency.tsx'
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -20,7 +21,9 @@ createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <AuthProvider>
-          <App />
+          <DisplayCurrencyProvider>
+            <App />
+          </DisplayCurrencyProvider>
         </AuthProvider>
       </BrowserRouter>
     </QueryClientProvider>

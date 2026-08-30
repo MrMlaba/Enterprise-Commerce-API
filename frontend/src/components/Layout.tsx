@@ -1,8 +1,9 @@
 import { Link, NavLink, Outlet } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { useAuth } from '../lib/auth'
+import { useDisplayCurrency } from '../lib/displayCurrency'
 import { api } from '../lib/api'
-import type { CartDto } from '../types/api'
+import { SUPPORTED_CURRENCIES, type CartDto, type Currency } from '../types/api'
 
 const navLinkClass = ({ isActive }: { isActive: boolean }) =>
   `rounded-md px-3 py-2 text-sm font-medium transition-colors ${
@@ -11,6 +12,7 @@ const navLinkClass = ({ isActive }: { isActive: boolean }) =>
 
 export default function Layout() {
   const { user, logout, hasRole } = useAuth()
+  const { displayCurrency, setDisplayCurrency } = useDisplayCurrency()
 
   const { data: cart } = useQuery({
     queryKey: ['cart'],
@@ -48,6 +50,19 @@ export default function Layout() {
           </nav>
 
           <div className="flex items-center gap-3">
+            <select
+              value={displayCurrency}
+              onChange={(e) => setDisplayCurrency(e.target.value as Currency)}
+              title="Display currency — converts what's shown; you're still charged in each product's own currency."
+              className="rounded-md border border-slate-300 px-2 py-1.5 text-sm focus:border-slate-500 focus:outline-none"
+            >
+              {SUPPORTED_CURRENCIES.map((currency) => (
+                <option key={currency} value={currency}>
+                  {currency}
+                </option>
+              ))}
+            </select>
+
             {user ? (
               <>
                 <span className="text-sm text-slate-500">
