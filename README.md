@@ -6,7 +6,7 @@ A production-style enterprise REST API built with C# and ASP.NET Core, featuring
 
 ## 1. What This Application Does
 
-Enterprise Commerce API is the backend for a business-to-consumer e-commerce platform. It is **API-first**: there is no server-rendered UI, only a REST API meant to be consumed by web/mobile clients (a minimal React demo client is included later purely to exercise the API). It covers the core domains a real commerce platform needs: catalog management, cart, checkout/orders, inventory, payments (abstracted), and the cross-cutting concerns (auth, caching, validation, auditing, background jobs) that separate a production system from a tutorial CRUD app.
+Enterprise Commerce API is the backend for a business-to-consumer e-commerce platform. It is **API-first**: there is no server-rendered UI, only a REST API meant to be consumed by web/mobile clients (a minimal React demo client in `frontend/` — see [§5a](#5a-demo-frontend) — exercises the API purely to prove it out, and isn't the product). It covers the core domains a real commerce platform needs: catalog management, cart, checkout/orders, inventory, payments (abstracted), and the cross-cutting concerns (auth, caching, validation, auditing, background jobs) that separate a production system from a tutorial CRUD app.
 
 ## 2. Architecture
 
@@ -125,6 +125,26 @@ No separate migration step needed for this path: the API container runs with `AS
 Inside the Compose network, the API reaches Postgres/Redis by their service name and *container-internal* port (`postgres:5432`, `redis:6379`) — always those values, regardless of what `POSTGRES_PORT`/`REDIS_PORT` remap them to on the host for your own direct access (e.g. via `dotnet ef` or a GUI client). Override the host-side API port with `API_PORT` in `.env` the same way, if 8080 is already taken.
 
 To run just the database dependencies and the API locally instead (the faster edit loop from [§4](#4-how-to-run-locally)): `docker compose up -d postgres redis`, skipping `api`.
+
+## 5a. Demo Frontend
+
+`frontend/` is a minimal React/TypeScript/Tailwind client (Phase 16) that exercises the API — not
+a full storefront, just enough of one to demonstrate auth, RBAC, catalog management, cart,
+checkout, and the order lifecycle end to end. It's a separate npm project; the backend has no
+build-time dependency on it.
+
+```bash
+cd frontend
+npm install
+npm run dev
+# http://localhost:5173 — needs the API running (see §4/§5); defaults to http://localhost:5271,
+# override via VITE_API_BASE_URL (copy .env.example to .env.local) for the Dockerized API instead.
+```
+
+Full details — what it demonstrates, its deliberate simplifications (no silent token refresh, no
+admin all-orders view — the backend doesn't have one either yet), and project layout — are in
+`frontend/README.md`. Design rationale is in [§12](#12-design-decisions) and the Phase 16 entry
+in [Development Status](#development-status).
 
 ## 6. Environment Variables
 
@@ -319,6 +339,11 @@ A second push to the same branch or PR cancels whatever run is already in flight
 - **There's deliberately no deployment workflow yet.** This project has no real hosting target configured — no cloud account, no registry, no server to deploy to — and writing a CD workflow against a target that doesn't exist would be exactly the kind of half-finished implementation the project's own engineering rules rule out (see [§13](#13-engineering-rules--non-goals)). The `docker-build` CI job proves the image still builds on every change (the same thing a real deploy pipeline's first stage would do), but stops there — `push: false`, nothing published anywhere. A real deploy workflow is one call away once there's an actual target to point it at; see [Future Improvements](#14-future-improvements).
 - **Code coverage is collected and uploaded as a CI artifact, but never gates the build.** `coverlet.collector` had been a test-project dependency since Phase 1 with nothing wired up to use it; CI is where that connection naturally belongs. A coverage-percentage threshold would actively work against this project's own stated testing philosophy (meaningful tests, not maximizing a number) — see [§10 Testing](#10-testing) and every phase's "not chasing exhaustive coverage" notes. The report is there to look at, not to fail a build over.
 - **The `docker-build` CI job depends on `build-and-test` passing first (`needs:`), rather than running in parallel.** There's no reason to spend CI minutes building a Docker image for a commit whose tests already failed — cheap fail-fast ordering, not a technical requirement (the two jobs are otherwise fully independent).
+- **The demo frontend is its own npm project (`frontend/`), not a page the backend serves.** The API is explicitly API-first — nothing in `src/EnterpriseCommerce.API` knows the frontend exists, there's no static-file middleware serving its build output, and it talks to the API purely over HTTP/CORS like any other client would. This keeps "backend" and "frontend demo" honestly separate rather than quietly coupling them.
+- **TanStack Query, not hand-rolled `useEffect`+`useState` data fetching.** Every page needs the same three things — loading state, error state, and cache invalidation after a mutation (add to cart should update the header's cart badge immediately, confirming an order should update its own detail view) — and React Query gives all three for the cost of a `useQuery`/`useMutation` call instead of reimplementing them per page. It's a small, standard library for exactly this job, not a heavier state-management framework the "minimal demo" framing would argue against.
+- **The frontend has its own TypeScript interfaces mirroring the backend's DTOs (`frontend/src/types/api.ts`), hand-maintained rather than generated.** A generated OpenAPI client would stay perfectly in sync, but adds a build step and a generator dependency for a "minimal demo" that touches maybe a dozen endpoints — hand-written interfaces are simpler to read and cheap enough to keep in sync by hand at this size. A larger frontend would make the opposite call.
+- **A freshly-created product needs an explicit "add initial stock" step in the UI — this isn't optional polish, it's what makes the demo self-sufficient.** `Product` and `InventoryItem` are deliberately separate in the backend (see the product catalog design decisions above), so a brand-new product genuinely has zero stock everywhere until something adjusts it. Building the New Product flow without this meant a Manager could create a product no Customer could ever actually order — caught by driving the app end to end in a real browser (see Phase 16's write-up) rather than only type-checking it, exactly the gap that kind of verification exists to catch.
+- **No silent refresh-token rotation in the frontend.** The backend issues one; this client stores only the access token and, on a 401, signs the user out rather than attempting a token refresh. Implementing rotation correctly — retrying the original request after a refresh, coordinating multiple in-flight requests during that refresh — is real complexity a demo client whose job is to exercise the API doesn't need to take on; the honest simple behavior (sign out, log back in) was chosen over a half-implemented refresh flow.
 - More decisions are recorded here as each phase introduces them.
 
 ## 13. Engineering Rules / Non-Goals
@@ -723,3 +748,30 @@ docker build -f src/EnterpriseCommerce.API/Dockerfile .
 All four should succeed with 0 warnings/errors and 166 tests passing — I ran exactly these commands locally (this repository has no GitHub remote configured yet, so the workflow itself has never actually executed on GitHub's infrastructure; this is the closest verification available without one) before writing this up, and validated `ci.yml`'s YAML with a parser as an extra sanity check. Once this repo has a remote and a push reaches GitHub, the Actions tab is the next place to confirm the real thing.
 
 This phase specifically was always going to be constrained by something outside this repository's own control — a GitHub remote to actually run the workflow against. It went as far as it honestly could without one: a correct, locally-verified workflow definition, ready to run the moment this repo has somewhere to push to.
+
+### Phase 16 — Demo Frontend ✅
+
+**What was built:**
+- `frontend/` — a new Vite + React 19 + TypeScript project (see `frontend/README.md` for full details), styled with Tailwind CSS v4 (`@tailwindcss/vite`, no separate config file needed), routed with React Router, and using TanStack Query for all server-state (loading/error states, cache invalidation on mutation).
+- `lib/api.ts` (typed fetch client, bearer token + ProblemDetails-aware error handling) and `lib/auth.tsx` (`AuthContext`/`useAuth`) — the two pieces every page builds on.
+- `types/api.ts` — hand-maintained TypeScript interfaces mirroring the backend's DTOs field-for-field.
+- Pages: Login, Register, Products (search/category filter/pagination, Add to cart), New Product (Manager/Admin-only — inline category quick-create, then a follow-up "add initial stock" step with inline warehouse quick-create, so a freshly-created product can actually be ordered), Cart (quantity edit/remove, checkout with a generated `Idempotency-Key`), Orders (list), Order Detail (items/address/status, Cancel for the owner while cancellable, Confirm/Start processing/Ship/Deliver for Manager/Admin).
+- `ProtectedRoute` (redirects to `/login`, optionally role-gated) and a `Layout` shell (nav with an auth-aware cart-count badge, role display, log out).
+
+**Why:** See [Design Decisions](#12-design-decisions) for the full reasoning — why this is its own npm project rather than something the API serves, why TanStack Query instead of hand-rolled fetching, why the DTOs are hand-maintained instead of generated, why the "add initial stock" step exists at all, and why there's no silent token refresh.
+
+**What to test:**
+```bash
+cd frontend && npm install && npm run build   # tsc -b && vite build — 0 errors
+npm run lint                                    # oxlint — clean
+
+docker compose up -d --build   # from the repo root — full backend stack
+cd frontend && npm run dev
+# http://localhost:5173
+```
+- Log in as `manager@enterprisecommerce.dev` / `Manager123!` → **+ New Product** appears in the nav (role-gated). Create a category inline, create a product, then add initial stock (creating a warehouse inline too) — all without leaving the UI.
+- Log out, register a new account, search/filter the catalog, add the product to the cart, check out with a shipping address → lands on the order's detail page, status `Pending`, a **Cancel order** button visible (no lifecycle buttons — customers don't get those).
+- Open that same order's URL as the Manager (privileged — Manager/Admin can view any order by id even without an "all orders" list) → **Confirm order** is visible instead; walking it through Confirm → Start processing → Mark shipped → Mark delivered updates the status badge and removes the action buttons once `Delivered`.
+- A search with no matches shows an honest empty state; as Manager/Admin, an empty product catalog's empty state links straight to **New Product**.
+
+I drove all of this through a real headless-Chromium browser (Playwright, since this environment doesn't have `chromium-cli`) against the actual running frontend and a fully-containerized backend — not just `npm run build` type-checking — screenshotting every step and checking the console for errors throughout. That process caught a real gap on the first pass: a Manager could create a product but it showed 0 stock everywhere with no way to fix that in the UI, so no Customer could ever actually order it — fixed by adding the "add initial stock" step described above, then re-verified end to end including the full order lifecycle walk as Manager and a search/category-filter pass, before writing this up.
