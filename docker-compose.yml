@@ -33,6 +33,35 @@ services:
       timeout: 5s
       retries: 10
 
+  api:
+    build:
+      context: .
+      dockerfile: src/EnterpriseCommerce.API/Dockerfile
+    container_name: enterprise-commerce-api
+    restart: unless-stopped
+    environment:
+      # Development here is the same "safe by design" posture as running via `dotnet run` locally —
+      # this Compose file is a local/dev convenience stack, not a production deployment descriptor
+      # (see README, How to Run with Docker / Design Decisions). It's what makes the container
+      # self-initializing: Program.cs's dev-only block applies migrations and seeds the well-known
+      # dev accounts on startup, so `docker compose up` alone is enough — no separate `dotnet ef`
+      # step needed for this path. A real deployment would set this to something else and apply
+      # migrations as its own deliberate step (see README §7).
+      ASPNETCORE_ENVIRONMENT: ${ASPNETCORE_ENVIRONMENT:-Development}
+      # Postgres/Redis are reached by their Compose service name and *container-internal* port here
+      # — always 5432/6379 regardless of what POSTGRES_PORT/REDIS_PORT map to on the host, since
+      # service-to-service traffic never goes through the host port mapping at all.
+      ConnectionStrings__DefaultConnection: Host=postgres;Port=5432;Database=${POSTGRES_DB:-enterprise_commerce};Username=${POSTGRES_USER:-enterprise_commerce};Password=${POSTGRES_PASSWORD:-devpassword123}
+      ConnectionStrings__Redis: redis:6379
+    ports:
+      # Override with API_PORT in .env if 8080 is already taken locally.
+      - "${API_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
 volumes:
   postgres-data:
   redis-data:

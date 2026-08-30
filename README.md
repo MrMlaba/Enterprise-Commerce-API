@@ -88,9 +88,11 @@ Enterprise Commerce API/
 
 Prerequisites: [.NET 10 SDK](https://dotnet.microsoft.com/download), Docker (for Postgres/Redis — or point at your own local instances).
 
+This runs the API directly on your machine (`dotnet run`) against Postgres/Redis in Docker — the more convenient loop while actively changing code, since there's no image rebuild between edits. To run the *entire* stack containerized instead, including the API itself, see [§5](#5-how-to-run-with-docker).
+
 ```bash
-# 1. Start Postgres and Redis (the API container itself joins docker-compose.yml in Phase 14)
-docker compose up -d
+# 1. Start Postgres and Redis
+docker compose up -d postgres redis
 
 # 2. Apply migrations (creates the database schema)
 dotnet tool install --global dotnet-ef   # first time only
@@ -109,7 +111,20 @@ If port 5432 is already taken by an existing local Postgres install, set `POSTGR
 
 ## 5. How to Run with Docker
 
-> The API's own `Dockerfile` and its `docker-compose.yml` service land in Phase 14, which will let you run the whole stack (API + PostgreSQL + Redis) with a single `docker compose up`. For now, `docker compose up -d postgres` starts just the database dependency; the API itself still runs via `dotnet run` (see above).
+Runs the whole stack — API + PostgreSQL + Redis — containerized, with a single command:
+
+```bash
+docker compose up -d --build
+# Swagger: http://localhost:8080/swagger (or ${API_PORT}, if you've overridden it in .env)
+```
+
+No separate migration step needed for this path: the API container runs with `ASPNETCORE_ENVIRONMENT=Development` by default (see `docker-compose.yml`), which is what makes `Program.cs`'s dev-only block apply migrations and seed the well-known dev accounts (§8) on startup — the same thing that block does when you run the API locally via `dotnet run` against Docker Postgres, just now happening inside the container instead. Re-running `docker compose up` (e.g. after a restart) is safe: both the migration and the seeding are idempotent, so nothing re-applies or duplicates.
+
+`src/EnterpriseCommerce.API/Dockerfile` is a standard two-stage build: `dotnet publish` in an SDK image, copied into a much smaller ASP.NET Core runtime image that never contains the SDK or source code, running as the base image's built-in non-root `app` user. The build context is the repository root (`docker-compose.yml`'s `build.context: .`) so the Dockerfile can reach every project's `.csproj` for a cached `dotnet restore` layer — rebuilding after an application-code-only change reuses that layer and is fast; changing a `.csproj` (adding/upgrading a package) invalidates it and restores fresh, same trade-off as any other multi-stage .NET Dockerfile.
+
+Inside the Compose network, the API reaches Postgres/Redis by their service name and *container-internal* port (`postgres:5432`, `redis:6379`) — always those values, regardless of what `POSTGRES_PORT`/`REDIS_PORT` remap them to on the host for your own direct access (e.g. via `dotnet ef` or a GUI client). Override the host-side API port with `API_PORT` in `.env` the same way, if 8080 is already taken.
+
+To run just the database dependencies and the API locally instead (the faster edit loop from [§4](#4-how-to-run-locally)): `docker compose up -d postgres redis`, skipping `api`.
 
 ## 6. Environment Variables
 
@@ -120,6 +135,8 @@ Copy `.env.example` to `.env` before running Docker Compose — `.env` is gitign
 | `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `docker-compose.yml` | Postgres container credentials (dev-only defaults, never used in production) |
 | `POSTGRES_PORT` | `docker-compose.yml` | Host-side port for Postgres, in case 5432 is already taken locally |
 | `REDIS_PORT` | `docker-compose.yml` | Host-side port for Redis, in case 6379 is already taken locally |
+| `API_PORT` | `docker-compose.yml` | Host-side port for the containerized API (Phase 14), in case 8080 is already taken locally |
+| `ASPNETCORE_ENVIRONMENT` | `docker-compose.yml` | Environment the API container runs under — defaults to `Development`, which is what makes it self-migrate/self-seed on startup (see [§5](#5-how-to-run-with-docker)) |
 
 Running the API outside Docker instead reads its connection strings from `src/EnterpriseCommerce.API/appsettings.Development.json` (`ConnectionStrings:DefaultConnection` and `ConnectionStrings:Redis`) — also dev-only placeholders, not real secrets. In any non-Development environment neither is in `appsettings.json`; both must be supplied via `ConnectionStrings__DefaultConnection`/`ConnectionStrings__Redis` environment variables, and the app fails fast at startup if `DefaultConnection` (Postgres) is missing — `Redis` is required to be *configured*, but the app tolerates Redis being *unreachable* at runtime (see [§12](#12-design-decisions)). More variables (JWT signing key already added in Phase 4) land here as later phases introduce them.
 
@@ -289,6 +306,10 @@ Integration tests (`Integration/`, Phase 13) boot the *entire real application* 
 - **The two Phase 12 `BackgroundService`s are explicitly disabled for integration tests**, not just incidentally idle. `WebApplicationFactory` starts the host — and therefore any `IHostedService` — as part of `CreateHost`, before the override gets a chance to run `EnsureCreated()` afterward; an enabled service's immediate first pass (see Phase 12) would query tables that don't exist yet. They're already covered by their own Application-layer tests, so nothing is lost by turning them off here.
 - **All integration test classes share one `CustomWebApplicationFactory` via `ICollectionFixture`, and cache one access token per seeded role for the whole collection.** xUnit runs classes within a collection sequentially, so a plain (non-thread-safe) `Dictionary` cache is safe with no locking needed, and — more importantly — it keeps the number of real `/auth/login` calls low regardless of how many tests need a Manager or Admin token, which matters because the "auth" endpoints share a real 10-requests/minute rate limiter (Phase 4) that integration tests are just as subject to as any other client.
 - **A real transactional-integrity bug in `InventoryService.TransferAsync` was caught writing its first dedicated tests, not found any other way**: `GetOrCreateInventoryItemAsync` persists a brand-new destination `InventoryItem` immediately (via its own internal `SaveChangesAsync`) before the source's `TransferOut(...)` call — which can throw `InsufficientStockException` — ever runs, so a failed transfer to a warehouse with no prior stock for that product left an empty `InventoryItem` row behind despite the operation as a whole having failed. Fixed the same way `OrderService.CreateOrderAsync` already handles its own multi-step write: an explicit `BeginTransactionAsync`/`CommitAsync` around the whole write, relying on EF Core's implicit rollback-on-dispose of an uncommitted transaction for the exception path — no `try`/`catch` needed.
+- **The API container runs under `ASPNETCORE_ENVIRONMENT=Development` by default, and that's a deliberate choice specific to `docker-compose.yml` being a local/dev convenience stack, not a statement about how this app should run in a real deployment.** It's what makes `docker compose up` alone fully self-initializing (migrations + dev-account seeding), matching the same "dev convenience only, never runs outside Development" posture the auto-migrate block itself has always had (see Phase 3/§7). A real deployment would set a different environment name and apply migrations as its own deliberate, separate step — exactly what §7 already describes — rather than relying on anything Compose-specific.
+- **The Dockerfile is a standard two-stage build (SDK → publish → copy into the much smaller `aspnet` runtime image), not a single-stage one.** The final image never contains the SDK, full source tree, or NuGet cache — only the published output — and runs as the base image's built-in non-root `app` user rather than root, standard container-hardening practice that costs nothing extra to do correctly from the start.
+- **`docker-compose.yml`'s build context is the repository root, with the Dockerfile itself living next to the project it builds** (`src/EnterpriseCommerce.API/Dockerfile`, referenced via `dockerfile:` since Compose can't otherwise find it from a non-default location) — the root context is what lets the build stage `COPY` every project's `.csproj` (Domain/Application/Infrastructure/API) for a cached `dotnet restore` layer before copying application source, the standard layer-ordering trick for multi-project .NET Docker builds.
+- **Postgres/Redis are addressed by Compose service name and container-internal port from inside the `api` service** (`Host=postgres;Port=5432`, `redis:6379`), never by `localhost` or by the host-side ports `POSTGRES_PORT`/`REDIS_PORT` remap them to — those overrides only ever affect reaching the databases *from the host machine* (e.g. `dotnet ef` running locally), never service-to-service traffic within the Compose network, which is a completely separate address space.
 - More decisions are recorded here as each phase introduces them.
 
 ## 13. Engineering Rules / Non-Goals
@@ -646,3 +667,28 @@ I ran all of this against a real containerized Postgres + Redis with both interv
 dotnet build EnterpriseCommerce.slnx && dotnet test EnterpriseCommerce.slnx   # 0 errors, 166 passed
 ```
 No Docker/Postgres needed for any of this — that's the point of both the Application-layer SQLite substitution (existing) and the new integration-test one. Everything above runs via `dotnet test` alone. I additionally re-verified the `TransferAsync` fix specifically against a real containerized Postgres (a transfer exceeding available stock now leaves no destination `InventoryItem` row at all, and a normal successful transfer afterward still works correctly) before writing this up, since a fix motivated by a SQLite-run test deserved confirmation it holds against the database this app actually deploys on.
+
+### Phase 14 — Docker ✅
+
+**What was built:**
+- `src/EnterpriseCommerce.API/Dockerfile` — a two-stage build: `dotnet publish` in the `mcr.microsoft.com/dotnet/sdk:10.0` image, copied into the much smaller `mcr.microsoft.com/dotnet/aspnet:10.0` runtime image (no SDK, no source, no NuGet cache in the final image), running as the base image's built-in non-root `app` user. Project files are copied and restored before application source, so a code-only change reuses the cached restore layer on rebuild.
+- `docker-compose.yml` gained an `api` service, completing the stack alongside the `postgres`/`redis` services from earlier phases — `docker compose up` (or `up -d --build`) now brings up all three with one command, the `api` service waiting on both dependencies' health checks before starting. Reaches Postgres/Redis by Compose service name and container-internal port (`postgres:5432`, `redis:6379`), independent of whatever `POSTGRES_PORT`/`REDIS_PORT` remap them to on the host.
+- `.dockerignore` (new) — keeps `bin/`/`obj/`/`.git/`/`tests/`/local secrets out of the build context.
+- `.env.example` gained `API_PORT` (host-side port for the API container) and `ASPNETCORE_ENVIRONMENT` (defaults to `Development`, which is what makes the containerized stack self-initializing — see [Design Decisions](#12-design-decisions)).
+- README §4/§5 rewritten: §4 ("How to Run Locally") now explicitly starts only `postgres redis` via Compose, since a bare `docker compose up` would otherwise also build and start a *second* API alongside one you're running locally via `dotnet run`, on the same port; §5 documents the fully-containerized path.
+
+**Why:** See [Design Decisions](#12-design-decisions) for the full reasoning — why the container defaults to `Development` (and why that's specific to this being a local/dev Compose stack, not a statement about production), the two-stage/non-root Dockerfile choices, why the build context is the repo root, and why service-to-service addressing never uses the host-side port overrides.
+
+**What to test:**
+```bash
+docker compose up -d --build
+# wait for the api container to report healthy dependencies and start listening
+```
+- `docker logs enterprise-commerce-api` shows migrations applying and the dev accounts (admin/manager/customer) being seeded automatically — no manual `dotnet ef database update` step for this path.
+- `curl http://localhost:8080/swagger/v1/swagger.json` (or `${API_PORT}`) → 200.
+- Log in as a seeded account, create a category, list products — confirms the containerized API is really talking to the containerized Postgres *and* Redis (check `docker exec enterprise-commerce-redis redis-cli KEYS "*"` for the resulting cache keys) end to end, not degrading silently.
+- `GET /api/v1/auditlogs` as Admin shows the category creation, proving the audit interceptor works inside the container too.
+- `docker exec enterprise-commerce-api whoami` → `app`, not `root`.
+- `docker compose restart api` (or a full `down` + `up` without `-v`, which keeps the named volumes) comes back up cleanly against the existing database — both the migration and the seeding are idempotent, so nothing errors or duplicates on a second run.
+
+I ran all of this against the real, fully-containerized stack — build, fresh start, functional verification (auth, catalog, cache, audit), non-root confirmation, and a restart — before writing this up, then tore it down (`docker compose down -v`) and removed the throwaway image built for that verification.

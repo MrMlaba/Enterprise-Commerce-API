@@ -1,0 +1,18 @@
+## .NET build output — rebuilt fresh inside the image; copying host bin/obj in would mix host and
+## container binaries (and Windows/Linux native artifacts don't mix).
+**/bin/
+**/obj/
+
+## Not needed to build/run the API image.
+tests/
+.git/
+.github/
+.vs/
+.idea/
+*.user
+
+## Never send local secrets/env overrides into a build context.
+.env
+.env.*
+!.env.example
+docker-compose.override.yml
