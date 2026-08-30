@@ -127,3 +127,9 @@ app.UseAuthorization();
 app.MapControllers();
 
 app.Run();
+
+// Exposes the top-level Program for WebApplicationFactory<Program> in integration tests — top-level
+// statements otherwise compile to an internal Program class, invisible outside this assembly.
+public partial class Program
+{
+}

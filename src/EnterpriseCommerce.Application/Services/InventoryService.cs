@@ -70,6 +70,13 @@ public class InventoryService : IInventoryService
         if (!destinationExists)
             throw new NotFoundException(nameof(Warehouse), request.DestinationWarehouseId);
 
+        // GetOrCreateInventoryItemAsync persists a brand-new destination item immediately (it needs
+        // to, to get a queryable row) — without a transaction around the rest of this method too, an
+        // InsufficientStockException from TransferOut below would leave that empty destination item
+        // behind despite the transfer as a whole having failed. Caught by a test that checked for
+        // exactly this.
+        await using var transaction = await _db.BeginTransactionAsync(cancellationToken);
+
         var destination = await GetOrCreateInventoryItemAsync(request.ProductId, request.DestinationWarehouseId, cancellationToken);
 
         var transferGroupId = Guid.NewGuid();
@@ -79,6 +86,7 @@ public class InventoryService : IInventoryService
         _db.InventoryMovements.AddRange(outMovement, inMovement);
 
         await _db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     public async Task<PagedResult<InventoryMovementDto>> GetMovementsAsync(InventoryMovementQueryParameters query, CancellationToken cancellationToken = default)
