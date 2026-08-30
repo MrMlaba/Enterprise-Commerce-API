@@ -782,4 +782,8 @@ cd frontend && npm run dev
 - Open that same order's URL as the Manager (privileged — Manager/Admin can view any order by id even without an "all orders" list) → **Confirm order** is visible instead; walking it through Confirm → Start processing → Mark shipped → Mark delivered updates the status badge and removes the action buttons once `Delivered`.
 - A search with no matches shows an honest empty state; as Manager/Admin, an empty product catalog's empty state links straight to **New Product**.
 
+## License
+
+[MIT](LICENSE)
+
 I drove all of this through a real headless-Chromium browser (Playwright, since this environment doesn't have `chromium-cli`) against the actual running frontend and a fully-containerized backend — not just `npm run build` type-checking — screenshotting every step and checking the console for errors throughout. That process caught a real gap on the first pass: a Manager could create a product but it showed 0 stock everywhere with no way to fix that in the UI, so no Customer could ever actually order it — fixed by adding the "add initial stock" step described above, then re-verified end to end including the full order lifecycle walk as Manager and a search/category-filter pass, before writing this up.
