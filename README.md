@@ -232,7 +232,12 @@ Integration tests (`Integration/`, Phase 13) boot the *entire real application* 
 
 ## 11. CI/CD
 
-> Introduced in Phase 15 (GitHub Actions: restore → build → test → publish on every push/PR; a separate workflow handles deployment).
+`.github/workflows/ci.yml` runs on every push to `master` and every pull request targeting it:
+
+- **Build & Test** — restores, builds in Release configuration, then runs the *entire* test suite (166 tests, Unit and Integration alike) with coverage collection. No Postgres/Redis/Docker service containers are needed for this job at all — see [§10 Testing](#10-testing) — so it's just a standard `ubuntu-latest` runner with the .NET SDK, nothing else to provision. Test results (`.trx`) and the coverage report are uploaded as a build artifact for visibility; neither gates the build (see [Design Decisions](#12-design-decisions) for why).
+- **Docker Build** — depends on Build & Test passing first, then builds `src/EnterpriseCommerce.API/Dockerfile` (with GitHub Actions' layer cache) as a verification-only check that the image still builds cleanly on every change. It's never pushed anywhere — see [Design Decisions](#12-design-decisions) for why there's no deployment workflow yet.
+
+A second push to the same branch or PR cancels whatever run is already in flight for it, so CI minutes aren't spent finishing a build for a commit that's already been superseded.
 
 ## 12. Design Decisions
 
@@ -310,6 +315,10 @@ Integration tests (`Integration/`, Phase 13) boot the *entire real application* 
 - **The Dockerfile is a standard two-stage build (SDK → publish → copy into the much smaller `aspnet` runtime image), not a single-stage one.** The final image never contains the SDK, full source tree, or NuGet cache — only the published output — and runs as the base image's built-in non-root `app` user rather than root, standard container-hardening practice that costs nothing extra to do correctly from the start.
 - **`docker-compose.yml`'s build context is the repository root, with the Dockerfile itself living next to the project it builds** (`src/EnterpriseCommerce.API/Dockerfile`, referenced via `dockerfile:` since Compose can't otherwise find it from a non-default location) — the root context is what lets the build stage `COPY` every project's `.csproj` (Domain/Application/Infrastructure/API) for a cached `dotnet restore` layer before copying application source, the standard layer-ordering trick for multi-project .NET Docker builds.
 - **Postgres/Redis are addressed by Compose service name and container-internal port from inside the `api` service** (`Host=postgres;Port=5432`, `redis:6379`), never by `localhost` or by the host-side ports `POSTGRES_PORT`/`REDIS_PORT` remap them to — those overrides only ever affect reaching the databases *from the host machine* (e.g. `dotnet ef` running locally), never service-to-service traffic within the Compose network, which is a completely separate address space.
+- **CI has no service containers to provision at all, a direct payoff of Phase 13's testing architecture.** Both the Application-layer unit tests and the `WebApplicationFactory`-driven integration tests substitute SQLite in-memory for Postgres, so `dotnet test` in CI needs nothing beyond a bare `ubuntu-latest` runner with the .NET SDK — no Postgres/Redis service containers, no health-check waiting, no connection-string wiring for CI specifically. That decision was made for local test speed and CI simplicity turned out to be a free side effect of it, not a separate design goal.
+- **There's deliberately no deployment workflow yet.** This project has no real hosting target configured — no cloud account, no registry, no server to deploy to — and writing a CD workflow against a target that doesn't exist would be exactly the kind of half-finished implementation the project's own engineering rules rule out (see [§13](#13-engineering-rules--non-goals)). The `docker-build` CI job proves the image still builds on every change (the same thing a real deploy pipeline's first stage would do), but stops there — `push: false`, nothing published anywhere. A real deploy workflow is one call away once there's an actual target to point it at; see [Future Improvements](#14-future-improvements).
+- **Code coverage is collected and uploaded as a CI artifact, but never gates the build.** `coverlet.collector` had been a test-project dependency since Phase 1 with nothing wired up to use it; CI is where that connection naturally belongs. A coverage-percentage threshold would actively work against this project's own stated testing philosophy (meaningful tests, not maximizing a number) — see [§10 Testing](#10-testing) and every phase's "not chasing exhaustive coverage" notes. The report is there to look at, not to fail a build over.
+- **The `docker-build` CI job depends on `build-and-test` passing first (`needs:`), rather than running in parallel.** There's no reason to spend CI minutes building a Docker image for a commit whose tests already failed — cheap fail-fast ordering, not a technical requirement (the two jobs are otherwise fully independent).
 - More decisions are recorded here as each phase introduces them.
 
 ## 13. Engineering Rules / Non-Goals
@@ -318,7 +327,7 @@ This project deliberately does **not**: put business logic in controllers, hardc
 
 ## 14. Future Improvements
 
-> Tracked and expanded as the project progresses (e.g. real payment provider integration, message broker migration, API v2, rate-limit tuning per plan).
+> Tracked and expanded as the project progresses (e.g. real payment provider integration, message broker migration, API v2, rate-limit tuning per plan, a real deployment target + CD workflow once one exists — see Phase 15's Design Decisions for why that's not built yet).
 
 ---
 
@@ -692,3 +701,25 @@ docker compose up -d --build
 - `docker compose restart api` (or a full `down` + `up` without `-v`, which keeps the named volumes) comes back up cleanly against the existing database — both the migration and the seeding are idempotent, so nothing errors or duplicates on a second run.
 
 I ran all of this against the real, fully-containerized stack — build, fresh start, functional verification (auth, catalog, cache, audit), non-root confirmation, and a restart — before writing this up, then tore it down (`docker compose down -v`) and removed the throwaway image built for that verification.
+
+### Phase 15 — GitHub Actions CI/CD ✅
+
+**What was built:**
+- `.github/workflows/ci.yml` — runs on every push to `master` and every pull request targeting it, with a concurrency group that cancels a still-running CI run when a newer commit supersedes it.
+  - **Build & Test**: restore → build (Release) → run the full 166-test suite with coverage collection, on a bare `ubuntu-latest` runner — no service containers, since every test (unit and integration alike) already runs against SQLite in-memory (Phase 8/13). Uploads test results (`.trx`) and the coverage report as a build artifact.
+  - **Docker Build**: depends on Build & Test passing, then builds `src/EnterpriseCommerce.API/Dockerfile` with GitHub Actions' layer cache (`docker/build-push-action` with `push: false`) purely as a "does the image still build" check on every change.
+- No deployment workflow — deliberately. See [Design Decisions](#12-design-decisions) for why, and [Future Improvements](#14-future-improvements) for where it's tracked.
+
+**Why:** See [Design Decisions](#12-design-decisions) for the full reasoning — why CI needs no service containers at all (a direct payoff of the Phase 13 testing architecture, not a separate CI-specific design goal), why coverage is collected but never gates the build, and why `docker-build` depends on `build-and-test` rather than running in parallel.
+
+**What to test:**
+```bash
+# Every command the workflow runs, exactly as it runs them:
+dotnet restore EnterpriseCommerce.slnx
+dotnet build EnterpriseCommerce.slnx --no-restore --configuration Release
+dotnet test EnterpriseCommerce.slnx --no-build --configuration Release --collect:"XPlat Code Coverage" --results-directory ./coverage --logger "trx;LogFileName=test-results.trx"
+docker build -f src/EnterpriseCommerce.API/Dockerfile .
+```
+All four should succeed with 0 warnings/errors and 166 tests passing — I ran exactly these commands locally (this repository has no GitHub remote configured yet, so the workflow itself has never actually executed on GitHub's infrastructure; this is the closest verification available without one) before writing this up, and validated `ci.yml`'s YAML with a parser as an extra sanity check. Once this repo has a remote and a push reaches GitHub, the Actions tab is the next place to confirm the real thing.
+
+This phase specifically was always going to be constrained by something outside this repository's own control — a GitHub remote to actually run the workflow against. It went as far as it honestly could without one: a correct, locally-verified workflow definition, ready to run the moment this repo has somewhere to push to.
