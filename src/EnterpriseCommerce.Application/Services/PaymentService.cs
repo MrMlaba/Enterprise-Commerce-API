@@ -35,8 +35,8 @@ public class PaymentService : IPaymentService
 
         if (payment is null)
         {
-            // Amount is always the order's server-computed Total — never client-supplied.
-            payment = new Payment { OrderId = orderId, Amount = order.Total, Provider = "Fake", Status = PaymentStatus.Pending };
+            // Amount and Currency are always the order's server-computed values — never client-supplied.
+            payment = new Payment { OrderId = orderId, Amount = order.Total, Currency = order.Currency, Provider = "Fake", Status = PaymentStatus.Pending };
             _db.Payments.Add(payment);
         }
 
@@ -78,6 +78,7 @@ public class PaymentService : IPaymentService
         Id = payment.Id,
         OrderId = payment.OrderId,
         Amount = payment.Amount,
+        Currency = payment.Currency,
         Status = payment.Status,
         Provider = payment.Provider,
         ProviderReference = payment.ProviderReference,

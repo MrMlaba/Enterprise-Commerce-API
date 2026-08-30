@@ -9,6 +9,7 @@ public class OrderDto
     public OrderStatus Status { get; init; }
     public decimal Subtotal { get; init; }
     public decimal Total { get; init; }
+    public string Currency { get; init; } = string.Empty;
     public AddressDto ShippingAddress { get; init; } = null!;
     public IReadOnlyList<OrderItemDto> Items { get; init; } = [];
     public DateTimeOffset? CancelledAt { get; init; }

@@ -7,6 +7,12 @@ export type Role = 'Admin' | 'Manager' | 'Customer'
 export type ProductStatus = 'Draft' | 'Active' | 'Discontinued'
 export type OrderStatus = 'Pending' | 'Confirmed' | 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled' | 'Refunded'
 
+// Mirrors the backend's Domain.Constants.Currencies allowlist — no conversion happens anywhere in
+// this app (see the backend README, Design Decisions), so this is just what a product may be priced
+// in, not a set of currencies the user can convert between.
+export const SUPPORTED_CURRENCIES = ['USD', 'EUR', 'GBP', 'ZAR', 'JPY', 'AUD', 'CAD'] as const
+export type Currency = (typeof SUPPORTED_CURRENCIES)[number]
+
 export interface PagedResult<T> {
   items: T[]
   page: number
@@ -65,6 +71,7 @@ export interface ProductDto {
   description: string
   sku: string
   price: number
+  currency: Currency
   status: ProductStatus
   categoryId: string
   categoryName: string
@@ -79,6 +86,7 @@ export interface CartItemDto {
   productName: string
   sku: string
   unitPrice: number
+  currency: Currency
   quantity: number
   lineTotal: number
   imageUrl: string | null
@@ -89,6 +97,9 @@ export interface CartDto {
   items: CartItemDto[]
   subtotal: number
   totalItems: number
+  // Every item in a cart shares one currency (see the backend's CartService.AddItemAsync) — null
+  // only when the cart is empty.
+  currency: Currency | null
 }
 
 export interface AddressDto {
@@ -114,6 +125,7 @@ export interface OrderDto {
   status: OrderStatus
   subtotal: number
   total: number
+  currency: Currency
   shippingAddress: AddressDto
   items: OrderItemDto[]
   cancelledAt: string | null
@@ -172,6 +184,7 @@ export interface CreateProductRequest {
   description: string
   sku: string
   price: number
+  currency: Currency
   categoryId: string
   status: ProductStatus
   images: ProductImageRequest[]

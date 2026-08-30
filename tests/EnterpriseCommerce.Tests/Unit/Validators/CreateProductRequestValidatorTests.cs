@@ -72,4 +72,47 @@ public class CreateProductRequestValidatorTests
             e.PropertyName == nameof(CreateProductRequest.Price) &&
             e.ErrorMessage == "price must be greater than zero.");
     }
+
+    [Theory]
+    [InlineData("USD")]
+    [InlineData("EUR")]
+    [InlineData("ZAR")]
+    public async Task Validate_SupportedCurrency_Succeeds(string currency)
+    {
+        var request = ValidRequest("WM-1000");
+        var result = await _sut.ValidateAsync(new CreateProductRequest
+        {
+            Name = request.Name,
+            Description = request.Description,
+            Sku = request.Sku,
+            Price = request.Price,
+            Currency = currency,
+            CategoryId = request.CategoryId,
+            Status = request.Status
+        });
+
+        Assert.True(result.IsValid);
+    }
+
+    [Theory]
+    [InlineData("XYZ")]
+    [InlineData("usd")]
+    [InlineData("")]
+    public async Task Validate_UnsupportedCurrency_Fails(string currency)
+    {
+        var request = ValidRequest("WM-1000");
+        var result = await _sut.ValidateAsync(new CreateProductRequest
+        {
+            Name = request.Name,
+            Description = request.Description,
+            Sku = request.Sku,
+            Price = request.Price,
+            Currency = currency,
+            CategoryId = request.CategoryId,
+            Status = request.Status
+        });
+
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Errors, e => e.PropertyName == nameof(CreateProductRequest.Currency));
+    }
 }

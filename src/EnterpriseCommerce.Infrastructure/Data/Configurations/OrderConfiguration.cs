@@ -12,6 +12,7 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(o => o.OrderNumber).HasMaxLength(32).IsRequired();
         builder.Property(o => o.Subtotal).HasPrecision(18, 2);
         builder.Property(o => o.Total).HasPrecision(18, 2);
+        builder.Property(o => o.Currency).HasMaxLength(3).IsRequired();
         builder.Property(o => o.CancellationReason).HasMaxLength(500);
         builder.Property(o => o.IdempotencyKey).HasMaxLength(128);
 

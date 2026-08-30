@@ -24,7 +24,7 @@ public class CartServiceTests : IDisposable
 
     public void Dispose() => _db.Dispose();
 
-    private Product AddProduct(decimal price = 100m, int stockOnHand = 10, ProductStatus status = ProductStatus.Active)
+    private Product AddProduct(decimal price = 100m, int stockOnHand = 10, ProductStatus status = ProductStatus.Active, string currency = "USD")
     {
         var product = new Product
         {
@@ -32,6 +32,7 @@ public class CartServiceTests : IDisposable
             Description = "d",
             Sku = Guid.NewGuid().ToString("N")[..12],
             Price = price,
+            Currency = currency,
             CategoryId = _category.Id,
             Status = status
         };
@@ -218,6 +219,42 @@ public class CartServiceTests : IDisposable
 
         Assert.Equal(190m, cart.Subtotal);
         Assert.Equal(5, cart.TotalItems);
+    }
+
+    [Fact]
+    public async Task AddItemAsync_DifferentCurrencyThanExistingCartItems_ThrowsBadRequestException()
+    {
+        var usdProduct = AddProduct(currency: "USD");
+        var eurProduct = AddProduct(currency: "EUR");
+        await _sut.AddItemAsync(_userId, new AddCartItemRequest { ProductId = usdProduct.Id, Quantity = 1 });
+
+        await Assert.ThrowsAsync<BadRequestException>(
+            () => _sut.AddItemAsync(_userId, new AddCartItemRequest { ProductId = eurProduct.Id, Quantity = 1 }));
+
+        var cart = await _sut.GetCartAsync(_userId);
+        Assert.Single(cart.Items); // the EUR add never went through
+    }
+
+    [Fact]
+    public async Task AddItemAsync_SameCurrencyAsExistingCartItems_Succeeds()
+    {
+        var productA = AddProduct(currency: "EUR");
+        var productB = AddProduct(currency: "EUR");
+        await _sut.AddItemAsync(_userId, new AddCartItemRequest { ProductId = productA.Id, Quantity = 1 });
+
+        var cart = await _sut.AddItemAsync(_userId, new AddCartItemRequest { ProductId = productB.Id, Quantity = 1 });
+
+        Assert.Equal(2, cart.Items.Count);
+        Assert.Equal("EUR", cart.Currency);
+        Assert.All(cart.Items, i => Assert.Equal("EUR", i.Currency));
+    }
+
+    [Fact]
+    public async Task GetCartAsync_EmptyCart_CurrencyIsNull()
+    {
+        var cart = await _sut.GetCartAsync(_userId);
+
+        Assert.Null(cart.Currency);
     }
 
     [Fact]

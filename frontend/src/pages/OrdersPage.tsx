@@ -2,14 +2,11 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../lib/api'
+import { formatPrice } from '../lib/format'
 import type { OrderDto, PagedResult } from '../types/api'
 import StatusBadge from '../components/StatusBadge'
 import Pagination from '../components/Pagination'
 import ErrorMessage from '../components/ErrorMessage'
-
-function formatPrice(price: number) {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(price)
-}
 
 export default function OrdersPage() {
   const [page, setPage] = useState(1)
@@ -48,7 +45,7 @@ export default function OrdersPage() {
                 <p className="text-xs text-slate-400">{new Date(order.createdAt).toLocaleString()} · {order.items.length} item(s)</p>
               </div>
               <div className="flex items-center gap-4">
-                <span className="font-medium text-slate-900">{formatPrice(order.total)}</span>
+                <span className="font-medium text-slate-900">{formatPrice(order.total, order.currency)}</span>
                 <StatusBadge status={order.status} />
               </div>
             </Link>

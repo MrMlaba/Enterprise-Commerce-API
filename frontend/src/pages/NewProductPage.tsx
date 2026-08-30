@@ -2,11 +2,13 @@ import { useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../lib/api'
+import { SUPPORTED_CURRENCIES } from '../types/api'
 import type {
   CategoryDto,
   CreateCategoryRequest,
   CreateProductRequest,
   CreateWarehouseRequest,
+  Currency,
   InventoryItemDto,
   ProductDto,
   WarehouseDto,
@@ -30,11 +32,11 @@ export default function NewProductPage() {
     queryFn: () => api.get<CategoryDto[]>('/api/v1/categories'),
   })
 
-  const [form, setForm] = useState({ name: '', description: '', sku: '', price: '', categoryId: '' })
+  const [form, setForm] = useState({ name: '', description: '', sku: '', price: '', currency: 'USD' as Currency, categoryId: '' })
   const [newCategoryName, setNewCategoryName] = useState('')
   const [createdProduct, setCreatedProduct] = useState<ProductDto | null>(null)
 
-  function update<K extends keyof typeof form>(key: K, value: string) {
+  function update<K extends keyof typeof form>(key: K, value: (typeof form)[K]) {
     setForm((prev) => ({ ...prev, [key]: value }))
   }
 
@@ -68,6 +70,7 @@ export default function NewProductPage() {
       description: form.description,
       sku: form.sku,
       price: Number(form.price),
+      currency: form.currency,
       categoryId: form.categoryId,
       status: 'Active',
       images: [],
@@ -81,7 +84,7 @@ export default function NewProductPage() {
         onDone={() => navigate('/')}
         onCreateAnother={() => {
           setCreatedProduct(null)
-          setForm({ name: '', description: '', sku: '', price: '', categoryId: form.categoryId })
+          setForm({ name: '', description: '', sku: '', price: '', currency: form.currency, categoryId: form.categoryId })
         }}
       />
     )
@@ -160,17 +163,18 @@ export default function NewProductPage() {
           />
         </div>
 
+        <div>
+          <label className="block text-sm font-medium text-slate-700">SKU</label>
+          <input
+            required
+            value={form.sku}
+            onChange={(e) => update('sku', e.target.value)}
+            placeholder="letters, numbers, hyphens"
+            className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+          />
+        </div>
+
         <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block text-sm font-medium text-slate-700">SKU</label>
-            <input
-              required
-              value={form.sku}
-              onChange={(e) => update('sku', e.target.value)}
-              placeholder="letters, numbers, hyphens"
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
-            />
-          </div>
           <div>
             <label className="block text-sm font-medium text-slate-700">Price</label>
             <input
@@ -182,6 +186,20 @@ export default function NewProductPage() {
               onChange={(e) => update('price', e.target.value)}
               className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
             />
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-slate-700">Currency</label>
+            <select
+              value={form.currency}
+              onChange={(e) => update('currency', e.target.value as Currency)}
+              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-slate-500 focus:outline-none"
+            >
+              {SUPPORTED_CURRENCIES.map((currency) => (
+                <option key={currency} value={currency}>
+                  {currency}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 

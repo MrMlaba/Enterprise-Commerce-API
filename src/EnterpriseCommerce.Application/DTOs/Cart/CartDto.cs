@@ -10,6 +10,9 @@ public class CartDto
 
     /// <summary>Sum of item quantities (not line count) — what a cart icon badge usually shows.</summary>
     public int TotalItems { get; init; }
+
+    /// <summary>Every item in a cart shares one currency (see CartService.AddItemAsync) — null only when the cart is empty.</summary>
+    public string? Currency { get; init; }
 }
 
 public class CartItemDto
@@ -21,6 +24,7 @@ public class CartItemDto
     /// <summary>Current product price — unlike an Order's OrderItem, a cart line is not a price snapshot.</summary>
     public decimal UnitPrice { get; init; }
 
+    public string Currency { get; init; } = string.Empty;
     public int Quantity { get; init; }
     public decimal LineTotal { get; init; }
     public string? ImageUrl { get; init; }

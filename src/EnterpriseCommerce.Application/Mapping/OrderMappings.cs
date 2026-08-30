@@ -18,6 +18,7 @@ public static class OrderMappings
         Status = order.Status,
         Subtotal = order.Subtotal,
         Total = order.Total,
+        Currency = order.Currency,
         ShippingAddress = new AddressDto
         {
             Street = order.ShippingAddress.Street,

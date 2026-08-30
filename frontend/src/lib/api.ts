@@ -44,7 +44,11 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   if (response.status === 204) return undefined as T
 
-  const isJson = response.headers.get('content-type')?.includes('application/json')
+  // Success responses are 'application/json'; every error response is 'application/problem+json'
+  // (RFC 9457, written by DomainExceptionHandler/ValidationFilter on the backend) — matching only
+  // 'application/json' silently missed every error body, falling back to the generic HTTP status
+  // text instead of the backend's actual message. Matching plain 'json' catches both.
+  const isJson = response.headers.get('content-type')?.includes('json')
   const body = isJson ? await response.json() : undefined
 
   if (!response.ok) {

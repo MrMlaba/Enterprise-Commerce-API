@@ -16,6 +16,9 @@ public class Order : BaseEntity
     /// <summary>Subtotal plus any future shipping/tax adjustments. Equal to Subtotal today.</summary>
     public decimal Total { get; set; }
 
+    /// <summary>ISO 4217 code, snapshotted from the cart's (single, enforced) currency at checkout — see Product.Currency.</summary>
+    public string Currency { get; set; } = Constants.Currencies.Usd;
+
     public Address ShippingAddress { get; set; } = null!;
 
     /// <summary>Client-supplied idempotency key (see README, Idempotency) — unique; prevents duplicate order creation on retry.</summary>

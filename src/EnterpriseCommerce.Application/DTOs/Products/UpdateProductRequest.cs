@@ -1,3 +1,4 @@
+using EnterpriseCommerce.Domain.Constants;
 using EnterpriseCommerce.Domain.Enums;
 
 namespace EnterpriseCommerce.Application.DTOs.Products;
@@ -10,6 +11,7 @@ public class UpdateProductRequest
     public string Name { get; init; } = string.Empty;
     public string Description { get; init; } = string.Empty;
     public decimal Price { get; init; }
+    public string Currency { get; init; } = Currencies.Usd;
     public Guid CategoryId { get; init; }
     public ProductStatus Status { get; init; }
     public List<ProductImageRequest> Images { get; init; } = [];

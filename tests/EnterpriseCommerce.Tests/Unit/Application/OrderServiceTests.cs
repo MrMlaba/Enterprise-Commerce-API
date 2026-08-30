@@ -35,7 +35,7 @@ public class OrderServiceTests : IDisposable
         Country = "South Africa"
     };
 
-    private Product AddProduct(decimal price = 100m, int stockOnHand = 10, ProductStatus status = ProductStatus.Active)
+    private Product AddProduct(decimal price = 100m, int stockOnHand = 10, ProductStatus status = ProductStatus.Active, string currency = "USD")
     {
         var product = new Product
         {
@@ -43,6 +43,7 @@ public class OrderServiceTests : IDisposable
             Description = "d",
             Sku = Guid.NewGuid().ToString("N")[..12],
             Price = price,
+            Currency = currency,
             CategoryId = _category.Id,
             Status = status
         };
@@ -92,6 +93,7 @@ public class OrderServiceTests : IDisposable
         Assert.Equal(OrderStatus.Pending, order.Status);
         Assert.Equal(150m, order.Subtotal);
         Assert.Equal(150m, order.Total);
+        Assert.Equal("USD", order.Currency);
         var line = Assert.Single(order.Items);
         Assert.Equal(3, line.Quantity);
         Assert.Equal(50m, line.UnitPrice);
@@ -102,6 +104,17 @@ public class OrderServiceTests : IDisposable
         Assert.Equal(10, inventoryItem.QuantityOnHand); // unchanged until shipped
 
         Assert.Empty(_db.CartItems.Where(ci => ci.ProductId == product.Id));
+    }
+
+    [Fact]
+    public async Task CreateOrderAsync_NonUsdCartCurrency_SnapshotsCurrencyOntoOrder()
+    {
+        var product = AddProduct(price: 50m, stockOnHand: 10, currency: "EUR");
+        AddToCart(product, 2);
+
+        var order = await _sut.CreateOrderAsync(_userId, new CreateOrderRequest { ShippingAddress = AnyAddress() }, null);
+
+        Assert.Equal("EUR", order.Currency);
     }
 
     [Fact]

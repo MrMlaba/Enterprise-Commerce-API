@@ -17,6 +17,7 @@ public static class ProductMappings
         Description = p.Description,
         Sku = p.Sku,
         Price = p.Price,
+        Currency = p.Currency,
         Status = p.Status,
         CategoryId = p.CategoryId,
         CategoryName = p.Category.Name,

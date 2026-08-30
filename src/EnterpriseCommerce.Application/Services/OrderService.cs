@@ -73,6 +73,9 @@ public class OrderService : IOrderService
             OrderNumber = GenerateOrderNumber(),
             Subtotal = subtotal,
             Total = subtotal,
+            // CartService.AddItemAsync already guarantees a cart never mixes currencies — every line
+            // here shares one, so snapshotting the first is safe (see Order.Currency).
+            Currency = cartItems[0].Product.Currency,
             ShippingAddress = new Address(
                 request.ShippingAddress.Street,
                 request.ShippingAddress.City,

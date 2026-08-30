@@ -48,6 +48,12 @@ Dockerized stack, for instance.
 - **Idempotent checkout** — placing an order generates an `Idempotency-Key` once per checkout
   attempt and reuses it across retries of that same attempt (`src/pages/CartPage.tsx`), matching
   the backend's documented idempotency support.
+- **Per-product currency** — every product carries an ISO 4217 currency code (`src/types/api.ts`'s
+  `SUPPORTED_CURRENCIES`, mirroring the backend's `Domain.Constants.Currencies` allowlist); `New
+  Product` exposes a currency picker, and prices format with the right symbol/decimal places via
+  `Intl.NumberFormat` (`src/lib/format.ts`) wherever they're shown. There's no conversion between
+  currencies anywhere in the app — a cart may only ever hold items priced in one currency, and
+  trying to add a second currency's product is rejected with the backend's exact error message.
 
 ## Known simplifications
 
@@ -63,6 +69,24 @@ This is a demo client, not a production frontend — a few things are deliberate
   there; there's just no list of every order to browse from.
 - **No image upload** — `CreateProductRequest.images` is always sent empty. The backend supports
   product images (`ProductImageRequest`), this client just doesn't have a UI for adding any yet.
+
+## A real bug this project caught
+
+`src/lib/api.ts`'s error handling originally only parsed a response body as JSON when its
+`Content-Type` header contained `application/json`. Every error response the backend sends —
+whether from `DomainExceptionHandler` or `ValidationFilter` — is actually `application/problem+json`
+(RFC 9457), which doesn't match that check. The practical effect: every error shown anywhere in
+this app, from the day it was built through the currency feature's first pass, was the generic
+HTTP status text ("Bad Request", "Not Found") instead of the backend's actual message — silently,
+with no console error, since the fetch call itself still succeeded.
+
+It surfaced only once this project deliberately went looking for it: driving the mixed-currency
+rejection through a real browser and checking that the *exact* backend message rendered, not just
+that *some* error appeared. The fix was a one-line broadening of the content-type check (matching
+`json` generally instead of `application/json` specifically) — small, but a good example of why
+"the UI didn't crash" and "the UI shows the right thing" are different bars, and why click-through
+verification in a real browser catches a category of bug that `npm run build` and a passing test
+suite both miss entirely.
 
 ## Project layout
 

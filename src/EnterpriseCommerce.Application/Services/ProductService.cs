@@ -96,6 +96,7 @@ public class ProductService : IProductService
             Description = request.Description,
             Sku = request.Sku,
             Price = request.Price,
+            Currency = request.Currency,
             CategoryId = request.CategoryId,
             Status = request.Status,
             Images = request.Images.Select(ToImageEntity).ToList()
@@ -123,6 +124,7 @@ public class ProductService : IProductService
         product.Name = request.Name;
         product.Description = request.Description;
         product.Price = request.Price;
+        product.Currency = request.Currency;
         product.CategoryId = request.CategoryId;
         product.Status = request.Status;
         product.UpdatedAt = DateTimeOffset.UtcNow;

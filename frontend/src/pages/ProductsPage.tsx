@@ -3,14 +3,11 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '../lib/api'
 import { useAuth } from '../lib/auth'
+import { formatPrice } from '../lib/format'
 import type { CategoryDto, PagedResult, ProductDto } from '../types/api'
 import StatusBadge from '../components/StatusBadge'
 import Pagination from '../components/Pagination'
 import ErrorMessage from '../components/ErrorMessage'
-
-function formatPrice(price: number) {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(price)
-}
 
 export default function ProductsPage() {
   const { user, hasRole } = useAuth()
@@ -122,7 +119,7 @@ export default function ProductsPage() {
               <p className="mt-1 text-xs text-slate-400">{product.categoryName} · SKU {product.sku}</p>
               <p className="mt-2 flex-1 text-sm text-slate-600">{product.description}</p>
               <div className="mt-4 flex items-center justify-between">
-                <span className="text-lg font-semibold text-slate-900">{formatPrice(product.price)}</span>
+                <span className="text-lg font-semibold text-slate-900">{formatPrice(product.price, product.currency)}</span>
                 <span className="text-xs text-slate-400">{product.totalStock} in stock</span>
               </div>
 

@@ -9,6 +9,7 @@ public class ProductDto
     public string Description { get; init; } = string.Empty;
     public string Sku { get; init; } = string.Empty;
     public decimal Price { get; init; }
+    public string Currency { get; init; } = string.Empty;
     public ProductStatus Status { get; init; }
     public Guid CategoryId { get; init; }
     public string CategoryName { get; init; } = string.Empty;

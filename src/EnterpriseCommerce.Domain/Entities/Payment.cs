@@ -8,6 +8,10 @@ public class Payment : BaseEntity
     public Order Order { get; set; } = null!;
 
     public decimal Amount { get; set; }
+
+    /// <summary>ISO 4217 code, snapshotted from the order being paid — see Order.Currency.</summary>
+    public string Currency { get; set; } = Constants.Currencies.Usd;
+
     public PaymentStatus Status { get; set; } = PaymentStatus.Pending;
 
     /// <summary>Name of the provider that processed this payment (e.g. "Fake" today, "Stripe" later).</summary>

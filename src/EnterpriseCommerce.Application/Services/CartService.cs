@@ -31,6 +31,20 @@ public class CartService : ICartService
 
         var cart = await GetOrCreateCartAsync(userId, cancellationToken);
 
+        // No currency conversion anywhere in this app (see Product.Currency) — a cart mixing, say, a
+        // USD line and a EUR line would have no correct way to sum into one Subtotal. Rejecting the
+        // add up front is the honest behavior; a real storefront would instead let the customer keep
+        // separate carts per currency, which is out of scope for this project.
+        var cartCurrency = await _db.CartItems
+            .Where(ci => ci.CartId == cart.Id)
+            .Select(ci => ci.Product.Currency)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (cartCurrency is not null && cartCurrency != product.Currency)
+        {
+            throw new BadRequestException(
+                $"Cannot add a {product.Currency}-priced product to a cart that already contains {cartCurrency} items.");
+        }
+
         var existingItem = await _db.CartItems
             .FirstOrDefaultAsync(ci => ci.CartId == cart.Id && ci.ProductId == request.ProductId, cancellationToken);
 
@@ -136,7 +150,8 @@ public class CartService : ICartService
             Id = cartId,
             Items = items,
             Subtotal = items.Sum(i => i.LineTotal),
-            TotalItems = items.Sum(i => i.Quantity)
+            TotalItems = items.Sum(i => i.Quantity),
+            Currency = items.Count > 0 ? items[0].Currency : null
         };
     }
 }

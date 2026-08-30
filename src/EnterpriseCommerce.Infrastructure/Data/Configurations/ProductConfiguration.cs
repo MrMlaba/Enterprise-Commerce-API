@@ -12,6 +12,7 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
         builder.Property(p => p.Description).HasMaxLength(4000);
         builder.Property(p => p.Sku).HasMaxLength(64).IsRequired();
         builder.Property(p => p.Price).HasPrecision(18, 2);
+        builder.Property(p => p.Currency).HasMaxLength(3).IsRequired();
 
         builder.HasIndex(p => p.Sku).IsUnique();
         builder.HasIndex(p => p.Status);

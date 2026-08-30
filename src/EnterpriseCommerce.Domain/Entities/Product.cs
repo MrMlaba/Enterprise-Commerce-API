@@ -8,6 +8,10 @@ public class Product : BaseEntity
     public string Description { get; set; } = string.Empty;
     public string Sku { get; set; } = string.Empty;
     public decimal Price { get; set; }
+
+    /// <summary>ISO 4217 code (see Domain.Constants.Currencies) — the currency Price is denominated in. No conversion happens anywhere in this app; a cart may only ever hold items in one currency (see CartService.AddItemAsync).</summary>
+    public string Currency { get; set; } = Constants.Currencies.Usd;
+
     public ProductStatus Status { get; set; } = ProductStatus.Draft;
 
     public Guid CategoryId { get; set; }
