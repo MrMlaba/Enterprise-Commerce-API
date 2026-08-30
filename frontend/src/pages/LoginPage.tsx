@@ -28,9 +28,7 @@ export default function LoginPage() {
   return (
     <div className="mx-auto max-w-sm">
       <h1 className="text-2xl font-semibold text-slate-900">Log in</h1>
-      <p className="mt-1 text-sm text-slate-500">
-        Try a seeded account: <code className="text-slate-700">customer@enterprisecommerce.dev</code> / <code className="text-slate-700">Customer123!</code>
-      </p>
+      
 
       <form onSubmit={handleSubmit} className="mt-6 space-y-4">
         {Boolean(error) && <ErrorMessage error={error} />}

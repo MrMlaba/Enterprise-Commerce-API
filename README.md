@@ -185,13 +185,7 @@ ASP.NET Core Identity manages user/role storage and password hashing; a custom J
 - **Password policy**: min length 8, requires upper/lower/digit (configured on `AddIdentity` in `Infrastructure/DependencyInjection.cs`); 5 failed attempts locks the account temporarily (`SignInManager.CheckPasswordSignInAsync(..., lockoutOnFailure: true)`).
 - **Roles**: `Admin`, `Manager`, `Customer` (`Domain.Constants.Roles`). New registrations get `Customer`. Authorization policies `AdminOnly` and `ManagerOrAdmin` are defined and ready for Phase 5's product/category endpoints to consume.
 
-**Dev credentials** (seeded automatically on startup, Development environment only — never present in a real deployment):
 
-| Role | Email | Password |
-|---|---|---|
-| Admin | `admin@enterprisecommerce.dev` | `Admin123!` |
-| Manager | `manager@enterprisecommerce.dev` | `Manager123!` |
-| Customer | `customer@enterprisecommerce.dev` | `Customer123!` |
 
 ## 9. API Endpoints
 
