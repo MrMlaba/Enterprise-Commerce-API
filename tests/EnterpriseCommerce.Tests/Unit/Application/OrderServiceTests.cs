@@ -61,12 +61,13 @@ public class OrderServiceTests : IDisposable
         return product;
     }
 
-    private void AddToCart(Product product, int quantity)
+    private void AddToCart(Product product, int quantity, Guid? userId = null)
     {
-        var cart = _db.Carts.FirstOrDefault(c => c.UserId == _userId);
+        var targetUserId = userId ?? _userId;
+        var cart = _db.Carts.FirstOrDefault(c => c.UserId == targetUserId);
         if (cart is null)
         {
-            cart = new Cart { UserId = _userId };
+            cart = new Cart { UserId = targetUserId };
             _db.Carts.Add(cart);
             _db.SaveChanges();
         }
@@ -186,6 +187,58 @@ public class OrderServiceTests : IDisposable
         var otherOrders = await _sut.GetOrdersAsync(otherUserId, new OrderQueryParameters());
 
         Assert.Empty(otherOrders.Items);
+    }
+
+    [Fact]
+    public async Task GetAllOrdersAsync_ReturnsOrdersAcrossEveryUser()
+    {
+        var product = AddProduct(stockOnHand: 10);
+        AddToCart(product, 1);
+        var mine = await _sut.CreateOrderAsync(_userId, new CreateOrderRequest { ShippingAddress = AnyAddress() }, null);
+
+        var otherUserId = Guid.NewGuid();
+        TestDbContextFactory.AddTestUser(_db, otherUserId);
+        AddToCart(product, 1, otherUserId);
+        var theirs = await _sut.CreateOrderAsync(otherUserId, new CreateOrderRequest { ShippingAddress = AnyAddress() }, null);
+
+        var all = await _sut.GetAllOrdersAsync(new AdminOrderQueryParameters());
+
+        Assert.Equal(2, all.TotalItems);
+        Assert.Contains(all.Items, o => o.Id == mine.Id && o.UserId == _userId);
+        Assert.Contains(all.Items, o => o.Id == theirs.Id && o.UserId == otherUserId);
+    }
+
+    [Fact]
+    public async Task GetAllOrdersAsync_FiltersByUserId()
+    {
+        var product = AddProduct(stockOnHand: 10);
+        AddToCart(product, 1);
+        await _sut.CreateOrderAsync(_userId, new CreateOrderRequest { ShippingAddress = AnyAddress() }, null);
+
+        var otherUserId = Guid.NewGuid();
+        TestDbContextFactory.AddTestUser(_db, otherUserId);
+        AddToCart(product, 1, otherUserId);
+        await _sut.CreateOrderAsync(otherUserId, new CreateOrderRequest { ShippingAddress = AnyAddress() }, null);
+
+        var filtered = await _sut.GetAllOrdersAsync(new AdminOrderQueryParameters { UserId = otherUserId });
+
+        var order = Assert.Single(filtered.Items);
+        Assert.Equal(otherUserId, order.UserId);
+    }
+
+    [Fact]
+    public async Task GetAllOrdersAsync_FiltersByStatus()
+    {
+        var product = AddProduct(stockOnHand: 10);
+        AddToCart(product, 1);
+        var pending = await _sut.CreateOrderAsync(_userId, new CreateOrderRequest { ShippingAddress = AnyAddress() }, null);
+        await _sut.ConfirmOrderAsync(pending.Id);
+
+        var confirmedOnly = await _sut.GetAllOrdersAsync(new AdminOrderQueryParameters { Status = OrderStatus.Confirmed });
+        var pendingOnly = await _sut.GetAllOrdersAsync(new AdminOrderQueryParameters { Status = OrderStatus.Pending });
+
+        Assert.Single(confirmedOnly.Items);
+        Assert.Empty(pendingOnly.Items);
     }
 
     [Fact]

@@ -14,6 +14,7 @@ public static class OrderMappings
     public static OrderDto ToDto(Order order) => new()
     {
         Id = order.Id,
+        UserId = order.UserId,
         OrderNumber = order.OrderNumber,
         Status = order.Status,
         Subtotal = order.Subtotal,

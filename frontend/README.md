@@ -37,7 +37,10 @@ Dockerized stack, for instance.
   kept in `localStorage` (`src/lib/auth.tsx`, `src/lib/api.ts`).
 - **Role-based UI** — the "+ New Product" nav link/route and an order's lifecycle action buttons
   (Confirm/Start processing/Ship/Deliver) only render for a Manager/Admin; a Customer only sees
-  Cancel on their own order, and only while it's still cancellable.
+  Cancel on their own order, and only while it's still cancellable. A Manager/Admin also gets a
+  "My Orders" / "All Orders" toggle on the Orders page (`GET /api/v1/orders/all`, its own
+  Manager/Admin-only endpoint) — everyone else only ever sees their own orders, with no toggle at
+  all, matching what the API actually lets them do.
 - **Catalog browsing** — search, category filter, and pagination all drive real query parameters
   against `GET /api/v1/products`.
 - **A self-sufficient demo loop** — a fresh database has no categories, warehouses, or products.
@@ -63,10 +66,11 @@ This is a demo client, not a production frontend — a few things are deliberate
   on a 401 (expired/invalid access token) it just signs the user out and sends them back to
   `/login`. Implementing rotation correctly (retry-the-original-request-after-refresh, concurrent-
   request coordination) is real complexity that a demo client doesn't need to take on.
-- **No "all orders" admin view**, because the backend doesn't have one yet either (every role sees
-  only their own orders — see the backend README). A Manager can still open any order directly by
-  its URL (`GetOrderByIdAsync` treats Manager/Admin as privileged) and drive its lifecycle from
-  there; there's just no list of every order to browse from.
+- **No customer identification beyond a raw id** in the "All Orders" view — each row shows a
+  truncated `userId`, not the customer's name or email. Domain/Application deliberately never
+  reference Identity (see the backend README), so there's no email to hand back on `OrderDto`
+  without either joining across that boundary or snapshotting an email onto each order the way
+  `AuditLog` snapshots one for its own purposes — both real options, just not built yet.
 - **No image upload** — `CreateProductRequest.images` is always sent empty. The backend supports
   product images (`ProductImageRequest`), this client just doesn't have a UI for adding any yet.
 

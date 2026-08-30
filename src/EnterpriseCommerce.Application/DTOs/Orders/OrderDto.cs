@@ -5,6 +5,10 @@ namespace EnterpriseCommerce.Application.DTOs.Orders;
 public class OrderDto
 {
     public Guid Id { get; init; }
+
+    /// <summary>The customer who placed this order — only meaningful to a Manager/Admin viewing GET /orders/all; a customer's own GET /orders is already scoped to themselves. No customer email/name here: Domain/Application deliberately never reference Identity (see README, Design Decisions) — just the bare id.</summary>
+    public Guid UserId { get; init; }
+
     public string OrderNumber { get; init; } = string.Empty;
     public OrderStatus Status { get; init; }
     public decimal Subtotal { get; init; }

@@ -121,6 +121,10 @@ export interface OrderItemDto {
 
 export interface OrderDto {
   id: string
+  // The customer who placed this order. Only meaningful in the Manager/Admin "All Orders" view —
+  // a customer's own order list is already scoped to themselves. No email/name available here: the
+  // backend deliberately never joins Domain/Application entities to Identity (see backend README).
+  userId: string
   orderNumber: string
   status: OrderStatus
   subtotal: number

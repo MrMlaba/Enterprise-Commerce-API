@@ -95,30 +95,49 @@ public class OrderService : IOrderService
         return await GetOrderDtoAsync(order.Id, cancellationToken);
     }
 
-    public async Task<PagedResult<OrderDto>> GetOrdersAsync(Guid userId, OrderQueryParameters query, CancellationToken cancellationToken = default)
+    public Task<PagedResult<OrderDto>> GetOrdersAsync(Guid userId, OrderQueryParameters query, CancellationToken cancellationToken = default)
     {
         var orders = _db.Orders.Where(o => o.UserId == userId);
 
         if (query.Status.HasValue)
             orders = orders.Where(o => o.Status == query.Status.Value);
 
+        return GetPagedOrdersAsync(orders, query.Page, query.PageSize, cancellationToken);
+    }
+
+    /// <summary>Manager/Admin only (see OrdersController) — every role otherwise only ever sees its own orders.</summary>
+    public Task<PagedResult<OrderDto>> GetAllOrdersAsync(AdminOrderQueryParameters query, CancellationToken cancellationToken = default)
+    {
+        var orders = _db.Orders.AsQueryable();
+
+        if (query.Status.HasValue)
+            orders = orders.Where(o => o.Status == query.Status.Value);
+
+        if (query.UserId.HasValue)
+            orders = orders.Where(o => o.UserId == query.UserId.Value);
+
+        return GetPagedOrdersAsync(orders, query.Page, query.PageSize, cancellationToken);
+    }
+
+    private async Task<PagedResult<OrderDto>> GetPagedOrdersAsync(IQueryable<Order> orders, int page, int pageSize, CancellationToken cancellationToken)
+    {
         orders = orders.OrderByDescending(o => o.CreatedAt);
 
         // Count and Skip/Take run at the database level — only the resulting page of full Order
         // entities gets materialized (Order.ShippingAddress is a Complex Type, which can't go through
         // a .Select() projection like the other mappings do; see OrderMappings for why).
         var totalItems = await orders.CountAsync(cancellationToken);
-        var page = await orders
-            .Skip((query.Page - 1) * query.PageSize)
-            .Take(query.PageSize)
+        var pageItems = await orders
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
             .Include(o => o.Items)
             .ToListAsync(cancellationToken);
 
         return new PagedResult<OrderDto>
         {
-            Items = page.Select(OrderMappings.ToDto).ToList(),
-            Page = query.Page,
-            PageSize = query.PageSize,
+            Items = pageItems.Select(OrderMappings.ToDto).ToList(),
+            Page = page,
+            PageSize = pageSize,
             TotalItems = totalItems
         };
     }

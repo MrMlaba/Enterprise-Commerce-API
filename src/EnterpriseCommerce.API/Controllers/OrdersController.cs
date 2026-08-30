@@ -33,6 +33,13 @@ public class OrdersController : ApiControllerBase
     public async Task<ActionResult<PagedResult<OrderDto>>> GetOrders([FromQuery] OrderQueryParameters query, CancellationToken cancellationToken) =>
         Ok(await _orderService.GetOrdersAsync(UserId, query, cancellationToken));
 
+    // Route-wise "all" never collides with "{id:guid}" below — "all" doesn't satisfy the guid
+    // constraint, so routing disambiguates the two without any special ordering required.
+    [HttpGet("all")]
+    [Authorize(Policy = "ManagerOrAdmin")]
+    public async Task<ActionResult<PagedResult<OrderDto>>> GetAllOrders([FromQuery] AdminOrderQueryParameters query, CancellationToken cancellationToken) =>
+        Ok(await _orderService.GetAllOrdersAsync(query, cancellationToken));
+
     [HttpGet("{id:guid}")]
     public async Task<ActionResult<OrderDto>> GetOrder(Guid id, CancellationToken cancellationToken) =>
         Ok(await _orderService.GetOrderByIdAsync(id, UserId, IsPrivileged, cancellationToken));
