@@ -1,5 +1,6 @@
 using EnterpriseCommerce.Application.Interfaces;
 using EnterpriseCommerce.Infrastructure.Authentication;
+using EnterpriseCommerce.Infrastructure.BackgroundServices;
 using EnterpriseCommerce.Infrastructure.Caching;
 using EnterpriseCommerce.Infrastructure.Data;
 using EnterpriseCommerce.Infrastructure.Data.Interceptors;
@@ -76,6 +77,12 @@ public static class DependencyInjection
 
         // Swap for a real provider (e.g. StripePaymentGateway) here when one exists — nothing else changes.
         services.AddScoped<IPaymentGateway, FakePaymentGateway>();
+
+        services.Configure<StaleOrderCancellationOptions>(configuration.GetSection(StaleOrderCancellationOptions.SectionName));
+        services.AddHostedService<StaleOrderCancellationService>();
+
+        services.Configure<RefreshTokenCleanupOptions>(configuration.GetSection(RefreshTokenCleanupOptions.SectionName));
+        services.AddHostedService<RefreshTokenCleanupService>();
 
         return services;
     }

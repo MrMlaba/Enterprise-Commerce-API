@@ -146,15 +146,44 @@ public class OrderService : IOrderService
             throw new InvalidOrderStateException("Shipped orders cannot be cancelled — process a return/refund instead.");
 
         order.Cancel(request.Reason);
+        await ReleaseReservedStockAsync(order, cancellationToken);
 
+        await _db.SaveChangesAsync(cancellationToken);
+        return await GetOrderDtoAsync(order.Id, cancellationToken);
+    }
+
+    /// <summary>
+    /// Runs on a schedule via StaleOrderCancellationService (Infrastructure/BackgroundServices) — an
+    /// order that's still Pending long after checkout means payment was never completed, and its
+    /// stock reservation would otherwise sit held indefinitely with no other trigger to release it.
+    /// </summary>
+    public async Task<int> CancelStaleOrdersAsync(TimeSpan olderThan, CancellationToken cancellationToken = default)
+    {
+        var cutoff = DateTimeOffset.UtcNow - olderThan;
+        var staleOrders = await _db.Orders
+            .Include(o => o.Items)
+            .Where(o => o.Status == OrderStatus.Pending && o.CreatedAt < cutoff)
+            .ToListAsync(cancellationToken);
+
+        foreach (var order in staleOrders)
+        {
+            order.Cancel("Automatically cancelled — payment was not received within the allotted time.");
+            await ReleaseReservedStockAsync(order, cancellationToken);
+        }
+
+        if (staleOrders.Count > 0)
+            await _db.SaveChangesAsync(cancellationToken);
+
+        return staleOrders.Count;
+    }
+
+    private async Task ReleaseReservedStockAsync(Order order, CancellationToken cancellationToken)
+    {
         foreach (var item in order.Items.Where(i => i.InventoryItemId.HasValue))
         {
             var inventoryItem = await _db.InventoryItems.FirstAsync(i => i.Id == item.InventoryItemId!.Value, cancellationToken);
             inventoryItem.Release(item.Quantity);
         }
-
-        await _db.SaveChangesAsync(cancellationToken);
-        return await GetOrderDtoAsync(order.Id, cancellationToken);
     }
 
     public async Task<OrderDto> ConfirmOrderAsync(Guid orderId, CancellationToken cancellationToken = default) =>

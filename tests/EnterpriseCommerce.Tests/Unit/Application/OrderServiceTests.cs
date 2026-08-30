@@ -272,4 +272,58 @@ public class OrderServiceTests : IDisposable
         await Assert.ThrowsAsync<InvalidOrderStateException>(
             () => _sut.CancelOrderAsync(order.Id, _userId, isPrivileged: true, new CancelOrderRequest()));
     }
+
+    [Fact]
+    public async Task CancelStaleOrdersAsync_OldPendingOrder_CancelsAndReleasesStock()
+    {
+        var product = AddProduct(stockOnHand: 10);
+        AddToCart(product, 4);
+        var order = await _sut.CreateOrderAsync(_userId, new CreateOrderRequest { ShippingAddress = AnyAddress() }, null);
+        SetCreatedAt(order.Id, DateTimeOffset.UtcNow.AddMinutes(-45));
+
+        var cancelledCount = await _sut.CancelStaleOrdersAsync(TimeSpan.FromMinutes(30));
+
+        Assert.Equal(1, cancelledCount);
+        var reFetched = await _sut.GetOrderByIdAsync(order.Id, _userId, isPrivileged: false);
+        Assert.Equal(OrderStatus.Cancelled, reFetched.Status);
+        var inventoryItem = _db.InventoryItems.Single(i => i.ProductId == product.Id);
+        Assert.Equal(0, inventoryItem.QuantityReserved);
+    }
+
+    [Fact]
+    public async Task CancelStaleOrdersAsync_RecentPendingOrder_LeavesItUntouched()
+    {
+        var product = AddProduct(stockOnHand: 10);
+        AddToCart(product, 1);
+        var order = await _sut.CreateOrderAsync(_userId, new CreateOrderRequest { ShippingAddress = AnyAddress() }, null);
+
+        var cancelledCount = await _sut.CancelStaleOrdersAsync(TimeSpan.FromMinutes(30));
+
+        Assert.Equal(0, cancelledCount);
+        var reFetched = await _sut.GetOrderByIdAsync(order.Id, _userId, isPrivileged: false);
+        Assert.Equal(OrderStatus.Pending, reFetched.Status);
+    }
+
+    [Fact]
+    public async Task CancelStaleOrdersAsync_OldButAlreadyConfirmedOrder_LeavesItUntouched()
+    {
+        var product = AddProduct(stockOnHand: 10);
+        AddToCart(product, 1);
+        var order = await _sut.CreateOrderAsync(_userId, new CreateOrderRequest { ShippingAddress = AnyAddress() }, null);
+        await _sut.ConfirmOrderAsync(order.Id);
+        SetCreatedAt(order.Id, DateTimeOffset.UtcNow.AddMinutes(-45));
+
+        var cancelledCount = await _sut.CancelStaleOrdersAsync(TimeSpan.FromMinutes(30));
+
+        Assert.Equal(0, cancelledCount);
+        var reFetched = await _sut.GetOrderByIdAsync(order.Id, _userId, isPrivileged: false);
+        Assert.Equal(OrderStatus.Confirmed, reFetched.Status);
+    }
+
+    private void SetCreatedAt(Guid orderId, DateTimeOffset createdAt)
+    {
+        var order = _db.Orders.Single(o => o.Id == orderId);
+        order.CreatedAt = createdAt;
+        _db.SaveChanges();
+    }
 }

@@ -25,4 +25,11 @@ public interface IOrderService
     Task<OrderDto> ShipOrderAsync(Guid orderId, CancellationToken cancellationToken = default);
 
     Task<OrderDto> DeliverOrderAsync(Guid orderId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Automatically cancels every order still Pending after olderThan has elapsed since it was
+    /// created — abandoned checkouts that were never paid — releasing each line's stock reservation
+    /// the same way a manual cancellation does. Returns the number of orders cancelled.
+    /// </summary>
+    Task<int> CancelStaleOrdersAsync(TimeSpan olderThan, CancellationToken cancellationToken = default);
 }
