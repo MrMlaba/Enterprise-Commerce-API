@@ -1,0 +1,18 @@
+version: 2
+updates:
+  # Weekly pull requests for outdated or vulnerable NuGet packages; Microsoft's ASP.NET Core and
+  # EF Core packages are grouped so the whole servicing release lands in one PR.
+  - package-ecosystem: "nuget"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      microsoft:
+        patterns:
+          - "Microsoft.*"
+          - "System.*"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"

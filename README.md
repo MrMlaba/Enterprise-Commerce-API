@@ -1,5 +1,7 @@
 # Enterprise Commerce API
 
+[![CI](https://github.com/MrMlaba/Enterprise-Commerce-API/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MrMlaba/Enterprise-Commerce-API/actions/workflows/ci.yml)
+
 A production-style enterprise REST API built with C# and ASP.NET Core, featuring JWT authentication, role-based authorization, Entity Framework Core, PostgreSQL, Redis caching, validation, transactional business logic, audit logging, background processing, automated testing, Docker and CI/CD.
 
 > **Status:** Under active, incremental development. This README is updated at the end of every phase — see [Development Status](#development-status) below for what's implemented so far.
@@ -247,12 +249,14 @@ Integration tests (`Integration/`, Phase 13) boot the *entire real application* 
 
 ## 11. CI/CD
 
-`.github/workflows/ci.yml` runs on every push to `master` and every pull request targeting it:
+`.github/workflows/ci.yml` runs on every push to `main` and every pull request targeting it:
 
-- **Build & Test** — restores, builds in Release configuration, then runs the *entire* test suite (166 tests, Unit and Integration alike) with coverage collection. No Postgres/Redis/Docker service containers are needed for this job at all — see [§10 Testing](#10-testing) — so it's just a standard `ubuntu-latest` runner with the .NET SDK, nothing else to provision. Test results (`.trx`) and the coverage report are uploaded as a build artifact for visibility; neither gates the build (see [Design Decisions](#12-design-decisions) for why).
+- **Build & Test** — restores, builds in Release configuration, fails if any direct or transitive NuGet package has a known security advisory (`dotnet list package --vulnerable --include-transitive`), then runs the *entire* test suite (179 tests, Unit and Integration alike) with coverage collection. No Postgres/Redis/Docker service containers are needed for this job at all — see [§10 Testing](#10-testing) — so it's just a standard `ubuntu-latest` runner with the .NET SDK, nothing else to provision. Test results (`.trx`) and the coverage report are uploaded as a build artifact for visibility; neither gates the build (see [Design Decisions](#12-design-decisions) for why).
 - **Docker Build** — depends on Build & Test passing first, then builds `src/EnterpriseCommerce.API/Dockerfile` (with GitHub Actions' layer cache) as a verification-only check that the image still builds cleanly on every change. It's never pushed anywhere — see [Design Decisions](#12-design-decisions) for why there's no deployment workflow yet.
 
 A second push to the same branch or PR cancels whatever run is already in flight for it, so CI minutes aren't spent finishing a build for a commit that's already been superseded.
+
+`.github/dependabot.yml` opens weekly pull requests for outdated or vulnerable NuGet packages and GitHub Actions, so each update goes through the same build, vulnerability check and test run before it is merged.
 
 ## 12. Design Decisions
 
@@ -748,6 +752,8 @@ dotnet test EnterpriseCommerce.slnx --no-build --configuration Release --collect
 docker build -f src/EnterpriseCommerce.API/Dockerfile .
 ```
 All four should succeed with 0 warnings/errors and 166 tests passing — I ran exactly these commands locally (this repository has no GitHub remote configured yet, so the workflow itself has never actually executed on GitHub's infrastructure; this is the closest verification available without one) before writing this up, and validated `ci.yml`'s YAML with a parser as an extra sanity check. Once this repo has a remote and a push reaches GitHub, the Actions tab is the next place to confirm the real thing.
+
+*Later fix:* after the repository went to GitHub, the Actions tab showed no runs at all. The workflow listened for pushes to `master`, but the repository's branch is `main`, so it never triggered. It now targets `main`, and the same change added a vulnerable-package check to the build and patched the ASP.NET Core Identity and `Microsoft.Bcl.Cryptography` packages it flagged.
 
 This phase specifically was always going to be constrained by something outside this repository's own control — a GitHub remote to actually run the workflow against. It went as far as it honestly could without one: a correct, locally-verified workflow definition, ready to run the moment this repo has somewhere to push to.
 

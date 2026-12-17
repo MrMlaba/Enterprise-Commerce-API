@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
-    branches: [master]
+    branches: [main]
 
 # A second push to the same branch/PR cancels whatever CI run is still in flight for it — no point
 # finishing a build for a commit that's already been superseded.
@@ -30,6 +30,17 @@ jobs:
 
       - name: Build (Release)
         run: dotnet build EnterpriseCommerce.slnx --no-restore --configuration Release
+
+      # Fails the build if any direct or transitive NuGet package has a known security advisory,
+      # so a vulnerable dependency can't be merged unnoticed.
+      - name: Check for vulnerable packages
+        shell: bash
+        run: |
+          dotnet list EnterpriseCommerce.slnx package --vulnerable --include-transitive 2>&1 | tee vulnerable.txt
+          if grep -q "has the following vulnerable packages" vulnerable.txt; then
+            echo "::error::Vulnerable NuGet packages found (see the list above)."
+            exit 1
+          fi
 
       # No Docker/Postgres/Redis service containers needed here — every test (Unit and Integration
       # alike) runs against SQLite in-memory instead. See README, Testing / Design Decisions for why.
