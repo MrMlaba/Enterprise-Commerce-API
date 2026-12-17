@@ -54,7 +54,7 @@ jobs:
       # doesn't chase a coverage percentage.
       - name: Upload test results and coverage
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-results
           path: |
