@@ -71,7 +71,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       # push: false — this job proves the image still builds on every change, the same check
       # `docker compose up --build` runs locally. Publishing a real image to a registry is a
