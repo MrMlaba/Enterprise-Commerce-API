@@ -78,7 +78,7 @@ jobs:
       # deliberately separate concern for whenever this project has an actual deployment target;
       # see README, CI/CD.
       - name: Build API image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: src/EnterpriseCommerce.API/Dockerfile
